@@ -1,0 +1,86 @@
+
+# ==========================================
+# ENVIRONMENT VARIABLES & LOCAL SECRETS
+# ==========================================
+.env
+.env.*
+!.env.example
+.env.local
+*.env
+
+# ==========================================
+# PYTHON
+# ==========================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+backend/venv/
+venv/
+.venv/
+ENV/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# ==========================================
+# NODE / FRONTEND
+# ==========================================
+frontend/node_modules/
+node_modules/
+frontend/dist/
+dist/
+*.tsbuildinfo
+.npm/
+.vite/
+
+# ==========================================
+# DATABASE & RUNTIME DATA
+# ==========================================
+data/platform.db
+data/platform.db-wal
+data/platform.db-shm
+data/build-logs/*.log
+!data/build-logs/.gitkeep
+
+builds/*
+!builds/.gitkeep
+
+# ==========================================
+# TERRAFORM
+# ==========================================
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# ==========================================
+# SECURITY & CREDENTIALS
+# ==========================================
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+credentials.json
+
+# ==========================================
+# IDE & OPERATING SYSTEM
+# ==========================================
+.vscode/
+.idea/
+*.swp
+*.swo
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store
