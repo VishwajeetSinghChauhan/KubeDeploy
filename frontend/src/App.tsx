@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Sidebar, NavTab } from './components/Sidebar'
 import { Header } from './components/Header'
 import { CreateProjectModal } from './components/CreateProjectModal'
+import { AuthModal } from './components/AuthModal'
+import { AuthProvider } from './context/AuthContext'
 import { DashboardView } from './pages/DashboardView'
 import { ProjectsView } from './pages/ProjectsView'
 import { ServicesView } from './pages/ServicesView'
@@ -15,11 +17,12 @@ interface HealthResponse {
   cluster: string
 }
 
-export default function App() {
+function MainDashboard() {
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard')
   const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null)
   const [clusterName, setClusterName] = useState<string>('devops-platform')
   const [isNewProjectOpen, setIsNewProjectOpen] = useState<boolean>(false)
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false)
 
   useEffect(() => {
     fetch('/health')
@@ -47,7 +50,11 @@ export default function App() {
       />
 
       <div className="main-wrapper">
-        <Header currentTab={currentTab} backendHealthy={backendHealthy} />
+        <Header
+          currentTab={currentTab}
+          backendHealthy={backendHealthy}
+          onOpenAuthModal={() => setIsAuthModalOpen(true)}
+        />
 
         <main className="content-area">
           {currentTab === 'dashboard' && (
@@ -77,6 +84,19 @@ export default function App() {
         isOpen={isNewProjectOpen}
         onClose={() => setIsNewProjectOpen(false)}
       />
+
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        onClose={() => setIsAuthModalOpen(false)}
+      />
     </div>
+  )
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <MainDashboard />
+    </AuthProvider>
   )
 }
