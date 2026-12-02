@@ -1,8 +1,12 @@
 import enum
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 from sqlalchemy import Integer, String, DateTime, Enum
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
+
+if TYPE_CHECKING:
+    from app.models.project import Project
 
 class UserRole(str, enum.Enum):
     ADMIN = "admin"
@@ -25,6 +29,8 @@ class User(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False
     )
+
+    projects: Mapped[list["Project"]] = relationship("Project", back_populates="owner")
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, username='{self.username}', role='{self.role.value}')>"

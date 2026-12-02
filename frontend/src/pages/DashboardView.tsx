@@ -1,20 +1,62 @@
-import type { FC } from 'react'
+import { useEffect, useState, type FC } from 'react'
 import { StatCard } from '../components/StatCard'
 import { EmptyState } from '../components/EmptyState'
+import { useAuth } from '../context/AuthContext'
+import { listProjectsApi } from '../api/projects'
+import { listServicesApi } from '../api/services'
 
 interface DashboardViewProps {
   backendHealthy: boolean | null
   clusterName: string
+  refreshKey: number
   onOpenNewProject: () => void
+  onOpenAuthModal: () => void
   onNavigateTab: (tab: 'projects' | 'services' | 'deployments') => void
 }
 
 export const DashboardView: FC<DashboardViewProps> = ({
   backendHealthy,
   clusterName,
+  refreshKey,
   onOpenNewProject,
+  onOpenAuthModal,
   onNavigateTab,
 }) => {
+  const { token, isAuthenticated } = useAuth()
+  const [projectCount, setProjectCount] = useState<number>(0)
+  const [serviceCount, setServiceCount] = useState<number>(0)
+  const [loadingStats, setLoadingStats] = useState<boolean>(false)
+
+  useEffect(() => {
+    if (!isAuthenticated || !token) {
+      setProjectCount(0)
+      setServiceCount(0)
+      setLoadingStats(false)
+      return
+    }
+
+    let cancelled = false
+    setLoadingStats(true)
+
+    Promise.all([listProjectsApi(token), listServicesApi(token)])
+      .then(([projects, services]) => {
+        if (!cancelled) {
+          setProjectCount(projects.length)
+          setServiceCount(services.length)
+          setLoadingStats(false)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadingStats(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated, token, refreshKey])
+
   return (
     <div>
       {/* Top Action Bar */}
@@ -24,7 +66,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
             System Overview
           </h1>
           <p style={{ fontSize: '0.8125rem', color: '#9ca3af', marginTop: '0.2rem' }}>
-            Live status of your microservice workloads, deployment pipelines, and cluster infrastructure.
+            Live status of your project workspaces, microservice registry, and cluster infrastructure.
           </p>
         </div>
 
@@ -33,44 +75,46 @@ export const DashboardView: FC<DashboardViewProps> = ({
             type="button"
             className="btn btn-secondary"
             disabled
-            title="Deploy pipeline engine connects in Day 3"
+            title="Automated deployment pipeline connects in Day 4"
           >
-            🚀 Quick Deploy (Day 3)
+            🚀 Quick Deploy (Day 4)
           </button>
           <button
             type="button"
             className="btn btn-primary"
-            onClick={onOpenNewProject}
+            onClick={isAuthenticated ? onOpenNewProject : onOpenAuthModal}
           >
-            + New Project
+            {isAuthenticated ? '+ New Project' : 'Sign In / Register'}
           </button>
         </div>
       </div>
 
-      {/* 4 Metric Cards: Zero-data honest numbers */}
+      {/* 4 Honest Metric Cards */}
       <div className="metrics-grid">
         <StatCard
           title="Active Projects"
-          value={0}
-          caption="Isolated Kubernetes workspaces"
-          statusColor="normal"
+          value={projectCount}
+          loading={loadingStats}
+          caption={isAuthenticated ? 'Configured project workspaces' : 'Sign in to view your projects'}
+          statusColor={projectCount > 0 ? 'healthy' : 'normal'}
         />
         <StatCard
-          title="Running Services"
-          value={0}
-          caption="Healthy microservice pods"
-          statusColor="normal"
+          title="Registered Services"
+          value={serviceCount}
+          loading={loadingStats}
+          caption={isAuthenticated ? 'Configured in microservice registry' : 'Sign in to view registered services'}
+          statusColor={serviceCount > 0 ? 'healthy' : 'normal'}
         />
         <StatCard
           title="Total Deployments"
           value={0}
-          caption="Audit records in database"
+          caption="Deployment engine scheduled for Day 4"
           statusColor="normal"
         />
         <StatCard
           title="Failed Deployments"
           value={0}
-          caption="Zero rollout errors detected"
+          caption="Deployment engine scheduled for Day 4"
           statusColor="normal"
         />
       </div>
@@ -96,8 +140,8 @@ export const DashboardView: FC<DashboardViewProps> = ({
           <EmptyState
             icon="🚀"
             title="No deployments recorded yet"
-            description="Deployment audit records will populate automatically when you deploy services via GitHub push webhooks or manual triggers."
-            actionLabel="Register a Service (Day 2)"
+            description="Deployment audit records will populate once the automated Docker build and Kubernetes rollout pipeline is enabled in Day 4."
+            actionLabel="Manage Registered Services"
             onAction={() => onNavigateTab('services')}
           />
         </div>
@@ -127,7 +171,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
               )}
             </div>
             <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.5rem' }}>
-              Host: <code>http://127.0.0.1:8000</code> • SQLite WAL Mode
+              Host: <code>http://127.0.0.1:8000</code> • PostgreSQL 16 (Docker)
             </div>
           </div>
 
@@ -141,7 +185,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
               </span>
             </div>
             <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.5rem' }}>
-              Node: kind 0.33.0 • Direct K8s API readiness probe enabled in Day 3
+              Node: kind 0.33.0 • Direct K8s API readiness probe enabled in Day 4
             </div>
           </div>
         </div>

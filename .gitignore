@@ -44,6 +44,7 @@ dist/
 data/platform.db
 data/platform.db-wal
 data/platform.db-shm
+data/*.sql
 data/build-logs/*.log
 !data/build-logs/.gitkeep
 
@@ -84,3 +85,7 @@ credentials.json
 Thumbs.db
 [Dd]esktop.ini
 .DS_Store
+
+# Independent microservice repositories
+/demo-apps/user-service/
+/demo-apps/product-service/
