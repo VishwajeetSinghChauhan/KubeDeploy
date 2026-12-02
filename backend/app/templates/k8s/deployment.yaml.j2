@@ -1,0 +1,90 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ service_name }}
+  namespace: {{ namespace }}
+  labels:
+    app.kubernetes.io/managed-by: kubedeploy
+    app.kubernetes.io/name: {{ service_name | tojson }}
+    app.kubernetes.io/part-of: {{ project_name | tojson }}
+    kubedeploy.io/project-id: {{ project_id | string | tojson }}
+    kubedeploy.io/service-id: {{ service_id | string | tojson }}
+  annotations:
+    kubedeploy.io/deployment-id: {{ deployment_id | string | tojson }}
+spec:
+  replicas: {{ replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ service_name | tojson }}
+      kubedeploy.io/service-id: {{ service_id | string | tojson }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: kubedeploy
+        app.kubernetes.io/name: {{ service_name | tojson }}
+        app.kubernetes.io/part-of: {{ project_name | tojson }}
+        kubedeploy.io/project-id: {{ project_id | string | tojson }}
+        kubedeploy.io/service-id: {{ service_id | string | tojson }}
+        kubedeploy.io/deployment-id: {{ deployment_id | string | tojson }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ service_name }}
+          image: {{ image_tag | tojson }}
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 100
+            runAsGroup: 101
+            capabilities:
+              drop:
+                - ALL
+          ports:
+            - containerPort: {{ internal_port }}
+              protocol: TCP
+{% if plain_env or secret_keys %}
+          env:
+{% for key, val in plain_env.items() | sort %}
+            - name: {{ key }}
+              value: {{ val | tojson }}
+{% endfor %}
+{% for key in secret_keys | sort %}
+            - name: {{ key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ secret_name | tojson }}
+                  key: {{ key | tojson }}
+{% endfor %}
+{% endif %}
+          resources:
+            requests:
+              cpu: {{ cpu_request | tojson }}
+              memory: {{ memory_request | tojson }}
+            limits:
+              cpu: {{ cpu_limit | tojson }}
+              memory: {{ memory_limit | tojson }}
+          readinessProbe:
+            httpGet:
+              path: {{ health_path | tojson }}
+              port: {{ internal_port }}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: {{ health_path | tojson }}
+              port: {{ internal_port }}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3

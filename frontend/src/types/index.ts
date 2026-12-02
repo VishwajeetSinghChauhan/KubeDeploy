@@ -50,16 +50,96 @@ export interface Service {
   updated_at: string
 }
 
+export type DeploymentStatus =
+  | 'QUEUED'
+  | 'CLONING'
+  | 'BUILDING'
+  | 'LOADING_IMAGE'
+  | 'DEPLOYING'
+  | 'VERIFYING'
+  | 'SUCCESS'
+  | 'BUILD_FAILED'
+  | 'DEPLOY_FAILED'
+  | 'HEALTH_CHECK_FAILED'
+
+export type DeploymentTrigger = 'MANUAL' | 'ROLLBACK' | 'WEBHOOK'
+
 export interface Deployment {
   id: number
   service_id: number
-  commit_sha: string
-  commit_message?: string
-  image_tag: string
-  trigger_type: 'MANUAL_COMMIT' | 'GITHUB_PUSH' | 'REDEPLOY_PREVIOUS'
-  status: 'QUEUED' | 'BUILDING' | 'LOADING' | 'DEPLOYING' | 'HEALTHY' | 'FAILED'
-  start_time: string
-  end_time?: string
-  duration_sec?: number
-  error_message?: string
+  triggered_by_user_id?: number | null
+  commit_sha?: string | null
+  commit_message?: string | null
+  image_tag?: string | null
+  previous_image_tag?: string | null
+  trigger_type: DeploymentTrigger
+  status: DeploymentStatus
+  current_stage: string
+  log_file_path?: string | null
+  error_summary?: string | null
+  started_at: string
+  finished_at?: string | null
+  duration_sec?: number | null
+  created_at: string
+  service_name?: string | null
+  project_name?: string | null
+  project_namespace?: string | null
+}
+
+export interface DeploymentLogResponse {
+  deployment_id: number
+  status: DeploymentStatus
+  current_stage: string
+  log_content: string
+  truncated: boolean
+}
+
+export interface PodStatus {
+  name: string
+  phase: string
+  ready: boolean
+  restart_count: number
+  node_name?: string | null
+  pod_ip?: string | null
+  created_at?: string | null
+  image?: string | null
+}
+
+export interface ServiceRuntime {
+  service_id: number
+  namespace: string
+  cluster_reachable: boolean
+  deployed: boolean
+  runtime_status: 'RUNNING' | 'DEGRADED' | 'NOT_DEPLOYED' | 'CLUSTER_UNREACHABLE' | 'OWNERSHIP_MISMATCH' | string
+  desired_replicas: number
+  ready_replicas: number
+  available_replicas: number
+  updated_replicas: number
+  running_image?: string | null
+  pods: PodStatus[]
+  error?: string | null
+}
+
+export interface ServicePodLogs {
+  service_id: number
+  namespace: string
+  pod_name: string
+  tail_lines: number
+  log_content: string
+}
+
+export interface ServiceRestartResponse {
+  status: string
+  service_id: number
+  namespace: string
+  deployment: string
+}
+
+export interface ClusterHealth {
+  cluster_name: string
+  connected: boolean
+  kubernetes_version?: string | null
+  node_name?: string | null
+  node_ready: boolean
+  error?: string | null
 }

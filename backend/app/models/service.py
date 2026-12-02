@@ -6,6 +6,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.deployment import Deployment
     from app.models.project import Project
 
 
@@ -68,6 +69,9 @@ class Service(Base):
     )
 
     project: Mapped["Project"] = relationship("Project", back_populates="services")
+    deployments: Mapped[list["Deployment"]] = relationship(
+        "Deployment", back_populates="service", cascade="all, delete-orphan"
+    )
 
     def __repr__(self) -> str:
         return f"<Service(id={self.id}, project_id={self.project_id}, name='{self.name}')>"

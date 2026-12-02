@@ -6,13 +6,14 @@ import { ServiceFormModal } from './components/ServiceFormModal'
 import { AuthModal } from './components/AuthModal'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { listProjectsApi } from './api/projects'
+import { getClusterHealthApi } from './api/deployments'
 import { DashboardView } from './pages/DashboardView'
 import { ProjectsView } from './pages/ProjectsView'
 import { ServicesView } from './pages/ServicesView'
 import { DeploymentsView } from './pages/DeploymentsView'
 import { MonitoringView } from './pages/MonitoringView'
 import { SettingsView } from './pages/SettingsView'
-import { Project, Service } from './types'
+import { ClusterHealth, Project, Service } from './types'
 
 interface HealthResponse {
   status: string
@@ -24,6 +25,7 @@ function MainDashboard() {
   const { token, isAuthenticated } = useAuth()
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard')
   const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null)
+  const [clusterHealth, setClusterHealth] = useState<ClusterHealth | null>(null)
   const [clusterName, setClusterName] = useState<string>('devops-platform')
   const [refreshKey, setRefreshKey] = useState<number>(0)
 
@@ -52,17 +54,42 @@ function MainDashboard() {
       .catch(() => {
         setBackendHealthy(false)
       })
-  }, [])
+  }, [refreshKey])
 
   useEffect(() => {
     if (!isAuthenticated || !token) {
       setProjectsForModal([])
+      setClusterHealth(null)
       return
     }
+    let cancelled = false
     listProjectsApi(token)
-      .then((data) => setProjectsForModal(data))
-      .catch(() => setProjectsForModal([]))
-  }, [isAuthenticated, token, refreshKey])
+      .then((data) => {
+        if (!cancelled) setProjectsForModal(data)
+      })
+      .catch(() => {
+        if (!cancelled) setProjectsForModal([])
+      })
+
+    getClusterHealthApi(token)
+      .then((data) => {
+        if (!cancelled) setClusterHealth(data)
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setClusterHealth({
+            cluster_name: clusterName,
+            connected: false,
+            node_ready: false,
+            error: 'Cluster health probe request failed.',
+          })
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated, token, refreshKey, clusterName])
 
   const triggerRefresh = () => setRefreshKey((prev) => prev + 1)
 
@@ -94,12 +121,16 @@ function MainDashboard() {
         currentTab={currentTab}
         onSelectTab={(tab) => setCurrentTab(tab)}
         backendHealthy={backendHealthy}
+        clusterHealth={clusterHealth}
+        clusterName={clusterName}
       />
 
       <div className="main-wrapper">
         <Header
           currentTab={currentTab}
           backendHealthy={backendHealthy}
+          clusterHealth={clusterHealth}
+          clusterName={clusterName}
           onOpenAuthModal={() => setIsAuthModalOpen(true)}
         />
 
@@ -107,11 +138,13 @@ function MainDashboard() {
           {currentTab === 'dashboard' && (
             <DashboardView
               backendHealthy={backendHealthy}
+              clusterHealth={clusterHealth}
               clusterName={clusterName}
               refreshKey={refreshKey}
               onOpenNewProject={openCreateProject}
               onOpenAuthModal={() => setIsAuthModalOpen(true)}
               onNavigateTab={(tab) => setCurrentTab(tab)}
+              onRefresh={triggerRefresh}
             />
           )}
 
@@ -138,9 +171,23 @@ function MainDashboard() {
             />
           )}
 
-          {currentTab === 'deployments' && <DeploymentsView />}
+          {currentTab === 'deployments' && (
+            <DeploymentsView
+              refreshKey={refreshKey}
+              onOpenAuthModal={() => setIsAuthModalOpen(true)}
+              onDataChanged={triggerRefresh}
+            />
+          )}
 
-          {currentTab === 'monitoring' && <MonitoringView />}
+          {currentTab === 'monitoring' && (
+            <MonitoringView
+              clusterHealth={clusterHealth}
+              clusterName={clusterName}
+              refreshKey={refreshKey}
+              onOpenAuthModal={() => setIsAuthModalOpen(true)}
+              onRefresh={triggerRefresh}
+            />
+          )}
 
           {currentTab === 'settings' && <SettingsView />}
         </main>
