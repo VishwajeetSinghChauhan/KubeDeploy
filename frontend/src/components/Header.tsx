@@ -1,10 +1,13 @@
 import type { FC } from 'react'
 import type { NavTab } from './Sidebar'
 import { useAuth } from '../context/AuthContext'
+import { ClusterHealth } from '../types'
 
 interface HeaderProps {
   currentTab: NavTab
   backendHealthy: boolean | null
+  clusterHealth: ClusterHealth | null
+  clusterName: string
   onOpenAuthModal: () => void
 }
 
@@ -17,7 +20,13 @@ const tabLabels: Record<NavTab, string> = {
   settings: 'Platform Settings',
 }
 
-export const Header: FC<HeaderProps> = ({ currentTab, backendHealthy, onOpenAuthModal }) => {
+export const Header: FC<HeaderProps> = ({
+  currentTab,
+  backendHealthy,
+  clusterHealth,
+  clusterName,
+  onOpenAuthModal,
+}) => {
   const { user, isAuthenticated, logout } = useAuth()
 
   const getInitials = (name: string) => {
@@ -34,10 +43,33 @@ export const Header: FC<HeaderProps> = ({ currentTab, backendHealthy, onOpenAuth
 
       <div className="header-status-area">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: '#9ca3af' }}>
-          <span>Target Cluster:</span>
-          <span className="badge badge-info" title="Configured kind cluster devops-platform">
-            devops-platform
-          </span>
+          <span>K8s Cluster:</span>
+          {clusterHealth === null ? (
+            <span
+              className="badge badge-info"
+              title={isAuthenticated ? 'Probing Kubernetes API...' : 'Sign in to check live cluster status'}
+            >
+              {clusterName} ({isAuthenticated ? 'Probing' : 'Auth Req.'})
+            </span>
+          ) : clusterHealth.connected && clusterHealth.node_ready ? (
+            <span
+              className="badge badge-healthy"
+              title={`${clusterHealth.node_name || clusterHealth.cluster_name} (${clusterHealth.kubernetes_version || 'K8s'})`}
+            >
+              <span className="badge-dot" />
+              {clusterHealth.cluster_name} Ready
+            </span>
+          ) : clusterHealth.connected ? (
+            <span className="badge badge-warning" title={clusterHealth.error || 'Node NotReady'}>
+              <span className="badge-dot" />
+              {clusterHealth.cluster_name} Degraded
+            </span>
+          ) : (
+            <span className="badge badge-danger" title={clusterHealth.error || 'Cluster unreachable'}>
+              <span className="badge-dot" />
+              {clusterHealth.cluster_name} Offline
+            </span>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: '#9ca3af' }}>
@@ -66,7 +98,7 @@ export const Header: FC<HeaderProps> = ({ currentTab, backendHealthy, onOpenAuth
                 justifyContent: 'center',
                 fontSize: '0.75rem',
                 fontWeight: 600,
-                color: user.role === 'admin' ? '#93c5fd' : '#f9fafb'
+                color: user.role === 'admin' ? '#93c5fd' : '#f9fafb',
               }}
               title={user.email}
             >
@@ -81,7 +113,7 @@ export const Header: FC<HeaderProps> = ({ currentTab, backendHealthy, onOpenAuth
                   fontSize: '0.65rem',
                   textTransform: 'uppercase',
                   fontWeight: 600,
-                  color: user.role === 'admin' ? '#60a5fa' : '#9ca3af'
+                  color: user.role === 'admin' ? '#60a5fa' : '#9ca3af',
                 }}
               >
                 {user.role}

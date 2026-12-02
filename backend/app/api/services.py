@@ -12,6 +12,7 @@ from app.core.encryption import (
 )
 from app.core.git_providers import validate_git_repository
 from app.database import get_db
+from app.models.deployment import ACTIVE_DEPLOYMENT_STATUSES, Deployment
 from app.models.project import Project
 from app.models.service import Service
 from app.models.user import User, UserRole
@@ -259,10 +260,40 @@ def update_service(
 )
 def delete_service(
     service_id: int,
+    confirm_delete_history: bool = Query(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> None:
     """Deletes a registered microservice record (parent project owner or Admin only)."""
     service = _get_service_with_access(db, service_id, current_user)
+    active = (
+        db.query(Deployment.id)
+        .filter(
+            Deployment.service_id == service.id,
+            Deployment.status.in_(ACTIVE_DEPLOYMENT_STATUSES),
+        )
+        .first()
+    )
+    if active is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete service while a deployment is actively queued or running.",
+        )
+
+    if not confirm_delete_history:
+        has_history = (
+            db.query(Deployment.id)
+            .filter(Deployment.service_id == service.id)
+            .first()
+        )
+        if has_history is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Service has deployment audit history; deleting it will cascade-remove "
+                    "deployment records. Pass confirm_delete_history=true to confirm."
+                ),
+            )
+
     db.delete(service)
     db.commit()

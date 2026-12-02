@@ -34,6 +34,19 @@ class Settings(BaseSettings):
     MIN_REPLICAS: int = 1
     MAX_REPLICAS: int = 3
 
+    # Deployment Engine Phase 4A Timeouts & Limits
+    GIT_CLONE_TIMEOUT_SEC: int = 120
+    DOCKER_BUILD_TIMEOUT_SEC: int = 300
+    KIND_LOAD_TIMEOUT_SEC: int = 120
+    K8S_ROLLOUT_TIMEOUT_SEC: int = 120
+    MAX_LOG_BYTES: int = 512 * 1024  # 512 KiB per deployment log file
+
+    # Default Kubernetes Pod Resource Bounds (for 7.44 GiB host protection)
+    DEFAULT_POD_CPU_REQUEST: str = "50m"
+    DEFAULT_POD_CPU_LIMIT: str = "250m"
+    DEFAULT_POD_MEMORY_REQUEST: str = "64Mi"
+    DEFAULT_POD_MEMORY_LIMIT: str = "256Mi"
+
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",
