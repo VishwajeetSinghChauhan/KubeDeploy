@@ -8,10 +8,11 @@ import {
 } from '../api/deployments'
 import { DeploymentMonitorPanel } from '../components/DeploymentMonitorPanel'
 import { EmptyState } from '../components/EmptyState'
-import { Deployment, DeploymentStatus, Project } from '../types'
+import { Deployment, DeploymentStatus, DeploymentTrigger, Project } from '../types'
 import {
   formatTimestamp,
   getDeploymentBadgeClass,
+  getTriggerBadgeClass,
 } from '../utils/deploymentStatus'
 
 interface DeploymentsViewProps {
@@ -43,6 +44,7 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
   const [deployments, setDeployments] = useState<Deployment[]>([])
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all')
   const [statusFilter, setStatusFilter] = useState<string>('all')
+  const [triggerFilter, setTriggerFilter] = useState<string>('all')
   const [loading, setLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -172,6 +174,19 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                   {st}
                 </option>
               ))}
+            </select>
+
+            <select
+              aria-label="Filter deployments by trigger"
+              className="form-input"
+              style={{ width: 'auto', minWidth: '150px' }}
+              value={triggerFilter}
+              onChange={(e) => setTriggerFilter(e.target.value)}
+            >
+              <option value="all">All Triggers</option>
+              <option value="MANUAL">MANUAL</option>
+              <option value="WEBHOOK">WEBHOOK</option>
+              <option value="ROLLBACK">ROLLBACK</option>
             </select>
 
             <button
@@ -309,7 +324,13 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {deployments.map((dep) => {
+                    {deployments
+                      .filter(
+                        (dep) =>
+                          triggerFilter === 'all' ||
+                          dep.trigger_type === (triggerFilter as DeploymentTrigger)
+                      )
+                      .map((dep) => {
                       const canRollback =
                         dep.status === 'SUCCESS' && Boolean(dep.image_tag && dep.image_tag.trim())
                       return (
@@ -345,7 +366,7 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                             <code>{dep.image_tag || '—'}</code>
                           </td>
                           <td>
-                            <span className="badge badge-info">{dep.trigger_type}</span>
+                            <span className={getTriggerBadgeClass(dep.trigger_type)}>{dep.trigger_type}</span>
                           </td>
                           <td>
                             <span className={getDeploymentBadgeClass(dep.status)}>

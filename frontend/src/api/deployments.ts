@@ -40,7 +40,7 @@ async function parseErrorMessage(res: Response, fallback: string): Promise<strin
   return `${fallback} (HTTP ${res.status})`
 }
 
-async function requestJson<T>(url: string, token: string, init?: RequestInit, fallback = 'Request failed'): Promise<T> {
+export async function requestJson<T>(url: string, token: string, init?: RequestInit, fallback = 'Request failed'): Promise<T> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
     ...(init?.headers as Record<string, string> | undefined),

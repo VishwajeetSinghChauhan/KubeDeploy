@@ -29,6 +29,20 @@ def validate_github_https_url(repo_url: str) -> str:
     return cleaned
 
 
+def extract_github_owner_repo(repo_url: str) -> tuple[str, str]:
+    """Extracts case-preserved (owner, repo) from a validated GitHub HTTPS URL."""
+    cleaned = validate_github_https_url(repo_url)
+    match = GITHUB_HTTPS_PATTERN.match(cleaned)
+    assert match is not None
+    return match.group(1), match.group(2)
+
+
+def canonicalize_github_repo_key(repo_url: str) -> str:
+    """Returns canonical lowercase 'owner/repo' key for strict GitHub repository identity matching."""
+    owner, repo = extract_github_owner_repo(repo_url)
+    return f"{owner.lower()}/{repo.lower()}"
+
+
 GIT_PROVIDER_VALIDATORS: dict[str, Callable[[str], str]] = {
     "github": validate_github_https_url,
 }

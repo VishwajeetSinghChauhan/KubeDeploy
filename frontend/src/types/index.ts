@@ -46,6 +46,12 @@ export interface Service {
   env_vars: EnvVarItem[]
   current_image?: string | null
   last_healthy_img?: string | null
+  auto_deploy_enabled: boolean
+  ci_required: boolean
+  webhook_configured: boolean
+  last_ci_status?: string | null
+  last_ci_commit_sha?: string | null
+  last_ci_checked_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -142,4 +148,51 @@ export interface ClusterHealth {
   node_name?: string | null
   node_ready: boolean
   error?: string | null
+}
+
+export interface WebhookConfig {
+  service_id: number
+  service_name: string
+  git_repo_url: string
+  git_branch: string
+  auto_deploy_enabled: boolean
+  ci_required: boolean
+  webhook_configured: boolean
+  webhook_endpoint: string
+  last_ci_status?: string | null
+  last_ci_commit_sha?: string | null
+  last_ci_checked_at?: string | null
+}
+
+export interface WebhookSecretGenerateResponse {
+  service_id: number
+  webhook_endpoint: string
+  webhook_secret: string
+  note: string
+}
+
+export interface WebhookDelivery {
+  id: number
+  service_id?: number | null
+  delivery_id: string
+  event_type: string
+  repository_full_name?: string | null
+  git_ref?: string | null
+  commit_sha?: string | null
+  ci_status?: string | null
+  signature_valid: boolean
+  outcome: string
+  detail?: string | null
+  deployment_id?: number | null
+  received_at: string
+}
+
+export interface CISyncResponse {
+  service_id: number
+  branch: string
+  commit_sha?: string | null
+  ci_status: string
+  queued: boolean
+  deployment_id?: number | null
+  detail: string
 }

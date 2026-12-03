@@ -1,8 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   computeStageStepStates,
+  getCiStatusBadge,
+  getDeliveryOutcomeBadge,
+  getTriggerBadgeClass,
   getValidRollbackTargets,
+  isServiceDeployedAndHealthy,
   isTerminalDeploymentStatus,
   shouldContinuePollingDeployment,
 } from '../src/utils/deploymentStatus.ts'
@@ -48,4 +53,67 @@ test('rollback filter allows only verified SUCCESS deployments with non-empty im
   ]
   const valid = getValidRollbackTargets(sample)
   assert.deepEqual(valid.map((d) => d.id), [2])
+})
+
+test('CI status, trigger badges, and strict K8s runtime distinction work cleanly', () => {
+  assert.deepEqual(getCiStatusBadge('PASSED'), { cls: 'badge badge-healthy', label: 'CI Passed' })
+  assert.deepEqual(getCiStatusBadge('FAILED'), { cls: 'badge badge-danger', label: 'CI Failed' })
+  assert.deepEqual(getCiStatusBadge('PENDING'), { cls: 'badge badge-warning', label: 'CI Pending' })
+  assert.deepEqual(getCiStatusBadge('NOT_FOUND'), { cls: 'badge badge-info', label: 'No CI Runs' })
+
+  assert.equal(getTriggerBadgeClass('WEBHOOK'), 'badge badge-healthy')
+  assert.equal(getTriggerBadgeClass('ROLLBACK'), 'badge badge-warning')
+  assert.equal(getTriggerBadgeClass('MANUAL'), 'badge badge-info')
+
+  assert.equal(getDeliveryOutcomeBadge('ACCEPTED'), 'badge badge-healthy')
+  assert.equal(getDeliveryOutcomeBadge('CI_FAILED'), 'badge badge-warning')
+  assert.equal(getDeliveryOutcomeBadge('REJECTED'), 'badge badge-danger')
+
+  // CI Passed NEVER marks a service as deployed/healthy without real Kubernetes RUNNING state
+  assert.equal(isServiceDeployedAndHealthy(null), false)
+  assert.equal(
+    isServiceDeployedAndHealthy({
+      service_id: 5,
+      namespace: 'proj-ecommerce-demo',
+      cluster_reachable: true,
+      deployed: false,
+      runtime_status: 'NOT_DEPLOYED',
+      desired_replicas: 0,
+      ready_replicas: 0,
+      available_replicas: 0,
+      updated_replicas: 0,
+      pods: [],
+    }),
+    false
+  )
+  assert.equal(
+    isServiceDeployedAndHealthy({
+      service_id: 5,
+      namespace: 'proj-ecommerce-demo',
+      cluster_reachable: true,
+      deployed: true,
+      runtime_status: 'RUNNING',
+      desired_replicas: 1,
+      ready_replicas: 1,
+      available_replicas: 1,
+      updated_replicas: 1,
+      pods: [],
+    }),
+    true
+  )
+})
+
+test('webhook UI never persists secrets to localStorage or sessionStorage', () => {
+  const cicdPanelSource = readFileSync(
+    new URL('../src/components/ServiceCiCdPanel.tsx', import.meta.url),
+    'utf-8'
+  )
+  const webhookApiSource = readFileSync(
+    new URL('../src/api/webhooks.ts', import.meta.url),
+    'utf-8'
+  )
+  assert.equal(cicdPanelSource.includes('localStorage'), false)
+  assert.equal(cicdPanelSource.includes('sessionStorage'), false)
+  assert.equal(webhookApiSource.includes('localStorage'), false)
+  assert.equal(webhookApiSource.includes('sessionStorage'), false)
 })

@@ -203,6 +203,51 @@ def enqueue_service_deployment(
     return dep
 
 
+def enqueue_webhook_deployment(
+    db: Session,
+    service: Service,
+    commit_sha: str,
+    commit_message: Optional[str] = None,
+    triggered_by_user_id: Optional[int] = None,
+    enqueue_worker: bool = True,
+) -> Deployment:
+    """Locks the service row, pins exact commit_sha, prevents duplicates, and enqueues WEBHOOK deploy."""
+    clean_sha = git_service.validate_commit_sha(commit_sha)
+    locked_service = (
+        db.query(Service)
+        .filter(Service.id == service.id)
+        .with_for_update()
+        .first()
+    )
+    if locked_service is None:
+        raise DeploymentNotFoundError(f"Service id={service.id} was not found.")
+
+    if has_active_deployment(db, locked_service.id):
+        raise DuplicateDeploymentError(
+            f"Service '{locked_service.name}' already has a deployment in progress."
+        )
+
+    _validate_service_deploy_contract(locked_service)
+
+    dep = Deployment(
+        service_id=locked_service.id,
+        triggered_by_user_id=triggered_by_user_id,
+        commit_sha=clean_sha,
+        commit_message=commit_message[:500] if commit_message else None,
+        previous_image_tag=locked_service.last_healthy_img or locked_service.current_image,
+        trigger_type=DeploymentTrigger.WEBHOOK.value,
+        status=DeploymentStatus.QUEUED.value,
+        current_stage=DeploymentStatus.QUEUED.value,
+    )
+    db.add(dep)
+    db.commit()
+    db.refresh(dep)
+
+    if enqueue_worker:
+        deployment_queue.enqueue(dep.id)
+    return dep
+
+
 def enqueue_project_deployment(
     db: Session,
     project: Project,
@@ -286,6 +331,51 @@ def enqueue_rollback_deployment(
         image_tag=target.image_tag,
         previous_image_tag=locked_service.last_healthy_img or locked_service.current_image,
         trigger_type=DeploymentTrigger.ROLLBACK.value,
+        status=DeploymentStatus.QUEUED.value,
+        current_stage=DeploymentStatus.QUEUED.value,
+    )
+    db.add(dep)
+    db.commit()
+    db.refresh(dep)
+
+    if enqueue_worker:
+        deployment_queue.enqueue(dep.id)
+    return dep
+
+
+def enqueue_webhook_deployment(
+    db: Session,
+    service: Service,
+    commit_sha: str,
+    commit_message: Optional[str] = None,
+    triggered_by_user_id: Optional[int] = None,
+    enqueue_worker: bool = True,
+) -> Deployment:
+    """Locks the service row, pins exact commit_sha, prevents duplicates, and enqueues WEBHOOK deploy."""
+    clean_sha = git_service.validate_commit_sha(commit_sha)
+    locked_service = (
+        db.query(Service)
+        .filter(Service.id == service.id)
+        .with_for_update()
+        .first()
+    )
+    if locked_service is None:
+        raise DeploymentNotFoundError(f"Service id={service.id} was not found.")
+
+    if has_active_deployment(db, locked_service.id):
+        raise DuplicateDeploymentError(
+            f"Service '{locked_service.name}' already has a deployment in progress."
+        )
+
+    _validate_service_deploy_contract(locked_service)
+
+    dep = Deployment(
+        service_id=locked_service.id,
+        triggered_by_user_id=triggered_by_user_id,
+        commit_sha=clean_sha,
+        commit_message=commit_message[:500] if commit_message else None,
+        previous_image_tag=locked_service.last_healthy_img or locked_service.current_image,
+        trigger_type=DeploymentTrigger.WEBHOOK.value,
         status=DeploymentStatus.QUEUED.value,
         current_stage=DeploymentStatus.QUEUED.value,
     )
@@ -402,6 +492,12 @@ def execute_deployment_job(
         else:
             # Stage 1: CLONING
             _transition(DeploymentStatus.CLONING)
+            target_sha = (
+                deployment.commit_sha
+                if deployment.trigger_type == DeploymentTrigger.WEBHOOK.value
+                and deployment.commit_sha
+                else None
+            )
             try:
                 clone_result = git_service.clone_repository(
                     deployment_id=deployment.id,
@@ -409,6 +505,7 @@ def execute_deployment_job(
                     git_repo_url=service.git_repo_url,
                     git_branch=service.git_branch,
                     dockerfile_path=service.dockerfile_path,
+                    target_commit_sha=target_sha,
                 )
                 clone_workspace_root = clone_result.workspace_dir.parent
                 deployment.commit_sha = clone_result.commit_sha

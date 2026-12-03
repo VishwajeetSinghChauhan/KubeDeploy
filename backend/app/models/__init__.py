@@ -8,6 +8,7 @@ from app.models.deployment import (
     DeploymentStatus,
     DeploymentTrigger,
 )
+from app.models.webhook_delivery import WebhookDelivery
 
 __all__ = [
     "User",
@@ -19,4 +20,5 @@ __all__ = [
     "DeploymentTrigger",
     "ACTIVE_DEPLOYMENT_STATUSES",
     "TERMINAL_DEPLOYMENT_STATUSES",
+    "WebhookDelivery",
 ]
