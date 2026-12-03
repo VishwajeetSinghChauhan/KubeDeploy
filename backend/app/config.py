@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     DEFAULT_POD_MEMORY_REQUEST: str = "64Mi"
     DEFAULT_POD_MEMORY_LIMIT: str = "256Mi"
 
+    # GitHub CI/CD Webhook Settings (Phase 5A)
+    WEBHOOK_MAX_PAYLOAD_BYTES: int = 1024 * 1024  # 1 MiB raw request body cap
+    WEBHOOK_RATE_LIMIT_PER_MIN: int = 20
+    GITHUB_API_TIMEOUT_SEC: int = 10
+    GITHUB_CI_READ_TOKEN: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",

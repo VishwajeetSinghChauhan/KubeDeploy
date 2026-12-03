@@ -1,4 +1,4 @@
-import type { Deployment, DeploymentStatus } from '../types'
+import type { Deployment, DeploymentStatus, DeploymentTrigger, ServiceRuntime } from '../types'
 
 export const DEPLOYMENT_PIPELINE_STAGES: readonly DeploymentStatus[] = [
   'QUEUED',
@@ -96,4 +96,39 @@ export function formatTimestamp(iso?: string | null): string {
   const date = new Date(iso)
   if (Number.isNaN(date.getTime())) return iso
   return date.toLocaleString()
+}
+
+export function getCiStatusBadge(ciStatus?: string | null): { cls: string; label: string } {
+  const norm = (ciStatus || '').toUpperCase()
+  if (norm === 'PASSED' || norm === 'SUCCESS') {
+    return { cls: 'badge badge-healthy', label: 'CI Passed' }
+  }
+  if (norm === 'FAILED' || norm === 'ERROR') {
+    return { cls: 'badge badge-danger', label: 'CI Failed' }
+  }
+  if (norm === 'PENDING' || norm === 'IN_PROGRESS') {
+    return { cls: 'badge badge-warning', label: 'CI Pending' }
+  }
+  if (norm === 'NOT_FOUND') {
+    return { cls: 'badge badge-info', label: 'No CI Runs' }
+  }
+  return { cls: 'badge badge-info', label: 'CI Unchecked' }
+}
+
+export function getTriggerBadgeClass(trigger: DeploymentTrigger): string {
+  if (trigger === 'WEBHOOK') return 'badge badge-healthy'
+  if (trigger === 'ROLLBACK') return 'badge badge-warning'
+  return 'badge badge-info'
+}
+
+export function getDeliveryOutcomeBadge(outcome: string): string {
+  const norm = outcome.toUpperCase()
+  if (norm === 'ACCEPTED') return 'badge badge-healthy'
+  if (norm === 'CI_FAILED' || norm === 'CONFLICT') return 'badge badge-warning'
+  if (norm === 'REJECTED' || norm === 'CI_ERROR') return 'badge badge-danger'
+  return 'badge badge-info'
+}
+
+export function isServiceDeployedAndHealthy(runtime?: ServiceRuntime | null): boolean {
+  return Boolean(runtime && runtime.deployed && runtime.runtime_status === 'RUNNING')
 }

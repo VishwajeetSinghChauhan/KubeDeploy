@@ -5,11 +5,15 @@ import { useAuth } from '../context/AuthContext'
 import { listProjectsApi } from '../api/projects'
 import { listServicesApi } from '../api/services'
 import { listDeploymentsApi } from '../api/deployments'
-import { ClusterHealth, Deployment } from '../types'
+import { listServiceWebhookDeliveriesApi } from '../api/webhooks'
+import { ClusterHealth, Deployment, Service, WebhookDelivery } from '../types'
 import {
   FAILED_DEPLOYMENT_STATUSES,
   formatTimestamp,
+  getCiStatusBadge,
+  getDeliveryOutcomeBadge,
   getDeploymentBadgeClass,
+  getTriggerBadgeClass,
 } from '../utils/deploymentStatus'
 
 interface DashboardViewProps {
@@ -35,16 +39,18 @@ export const DashboardView: FC<DashboardViewProps> = ({
 }) => {
   const { token, isAuthenticated } = useAuth()
   const [projectCount, setProjectCount] = useState<number>(0)
-  const [serviceCount, setServiceCount] = useState<number>(0)
+  const [services, setServices] = useState<Service[]>([])
   const [deployments, setDeployments] = useState<Deployment[]>([])
+  const [deliveries, setDeliveries] = useState<WebhookDelivery[]>([])
   const [loadingStats, setLoadingStats] = useState<boolean>(false)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!isAuthenticated || !token) {
       setProjectCount(0)
-      setServiceCount(0)
+      setServices([])
       setDeployments([])
+      setDeliveries([])
       setLoadingStats(false)
       setLoadError(null)
       return
@@ -59,11 +65,27 @@ export const DashboardView: FC<DashboardViewProps> = ({
       listServicesApi(token),
       listDeploymentsApi(token, { limit: 100 }),
     ])
-      .then(([projects, services, deps]) => {
+      .then(async ([projects, svcList, deps]) => {
+        if (cancelled) return
+        setProjectCount(projects.length)
+        setServices(svcList)
+        setDeployments(deps)
+
+        try {
+          const perSvc = await Promise.all(
+            svcList.map((svc) => listServiceWebhookDeliveriesApi(token, svc.id, 10, 0).catch(() => []))
+          )
+          if (!cancelled) {
+            const merged = perSvc
+              .flat()
+              .sort((a, b) => new Date(b.received_at).getTime() - new Date(a.received_at).getTime())
+            setDeliveries(merged)
+          }
+        } catch {
+          if (!cancelled) setDeliveries([])
+        }
+
         if (!cancelled) {
-          setProjectCount(projects.length)
-          setServiceCount(services.length)
-          setDeployments(deps)
           setLoadingStats(false)
         }
       })
@@ -81,7 +103,14 @@ export const DashboardView: FC<DashboardViewProps> = ({
 
   const failedCount = deployments.filter((d) => FAILED_DEPLOYMENT_STATUSES.has(d.status)).length
   const successCount = deployments.filter((d) => d.status === 'SUCCESS').length
+  const webhookDeployCount = deployments.filter((d) => d.trigger_type === 'WEBHOOK').length
+  const ciFailureCount = services.filter((s) => s.last_ci_status === 'FAILED').length
+  const webhookFailureCount = deliveries.filter((d) =>
+    ['REJECTED', 'CI_FAILED', 'CI_ERROR'].includes(d.outcome)
+  ).length
   const recentDeployments = deployments.slice(0, 5)
+  const recentDeliveries = deliveries.slice(0, 6)
+  const serviceNameById = Object.fromEntries(services.map((s) => [s.id, s.name]))
 
   return (
     <div>
@@ -92,7 +121,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
             System Overview
           </h1>
           <p style={{ fontSize: '0.8125rem', color: '#9ca3af', marginTop: '0.2rem' }}>
-            Live PostgreSQL deployment history, project workspaces, microservice registry, and Kubernetes connectivity.
+            Live PostgreSQL deployment history, GitHub CI/CD webhook status, and Kubernetes connectivity.
           </p>
         </div>
 
@@ -141,33 +170,127 @@ export const DashboardView: FC<DashboardViewProps> = ({
         />
         <StatCard
           title="Registered Services"
-          value={serviceCount}
+          value={services.length}
           loading={loadingStats}
-          caption={isAuthenticated ? 'Configured in microservice registry' : 'Sign in to view registered services'}
-          statusColor={serviceCount > 0 ? 'healthy' : 'normal'}
+          caption={
+            isAuthenticated
+              ? `${services.filter((s) => s.auto_deploy_enabled).length} with Auto-Deploy ON`
+              : 'Sign in to view registered services'
+          }
+          statusColor={services.length > 0 ? 'healthy' : 'normal'}
         />
         <StatCard
           title="Total Deployments"
           value={deployments.length}
           loading={loadingStats}
-          caption={isAuthenticated ? `${successCount} verified successful` : 'Sign in to inspect rollout records'}
+          caption={
+            isAuthenticated
+              ? `${successCount} verified • ${webhookDeployCount} automated`
+              : 'Sign in to inspect rollout records'
+          }
           statusColor={deployments.length > 0 ? 'healthy' : 'normal'}
         />
         <StatCard
-          title="Failed Deployments"
-          value={failedCount}
+          title="Deploy / CI Failures"
+          value={failedCount + ciFailureCount + webhookFailureCount}
           loading={loadingStats}
-          caption={isAuthenticated ? 'BUILD / DEPLOY / HEALTH failures preserved' : 'Sign in to inspect failure audit'}
-          statusColor={failedCount > 0 ? 'warning' : 'normal'}
+          caption={
+            isAuthenticated
+              ? `${failedCount} rollout • ${ciFailureCount} CI • ${webhookFailureCount} webhook`
+              : 'Sign in to inspect failure audit'
+          }
+          statusColor={failedCount + ciFailureCount + webhookFailureCount > 0 ? 'warning' : 'normal'}
         />
       </div>
+
+      {/* Per-Service CI/CD Status Card */}
+      {isAuthenticated && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Service CI/CD &amp; Automation Status</h2>
+              <p className="card-subtitle">
+                GitHub Actions CI checks vs automatic deployment configuration (CI Passed never implies K8s Running without rollout verification)
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => onNavigateTab('services')}
+              style={{ fontSize: '0.75rem', padding: '0.35rem 0.75rem' }}
+            >
+              Manage CI/CD →
+            </button>
+          </div>
+
+          {loadingStats ? (
+            <div style={{ padding: '1rem', color: '#9ca3af', fontSize: '0.85rem' }}>Loading service CI status...</div>
+          ) : services.length === 0 ? (
+            <EmptyState
+              icon="⚙"
+              title="No registered services"
+              description="Register a service to configure GitHub Actions CI checks and webhook automation."
+            />
+          ) : (
+            <div className="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Service</th>
+                    <th>Branch</th>
+                    <th>Latest CI Status</th>
+                    <th>Last Verified Commit</th>
+                    <th>Automation</th>
+                    <th>Webhook Secret</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {services.map((svc) => {
+                    const ciBadge = getCiStatusBadge(svc.last_ci_status)
+                    return (
+                      <tr key={svc.id}>
+                        <td style={{ fontWeight: 600 }}>{svc.name}</td>
+                        <td><code>{svc.git_branch}</code></td>
+                        <td>
+                          <span className={ciBadge.cls}>
+                            <span className="badge-dot" />
+                            {ciBadge.label}
+                          </span>
+                        </td>
+                        <td>
+                          <code>{svc.last_ci_commit_sha ? svc.last_ci_commit_sha.slice(0, 8) : '—'}</code>
+                          {svc.last_ci_checked_at && (
+                            <div style={{ fontSize: '0.7rem', color: '#9ca3af' }}>
+                              {formatTimestamp(svc.last_ci_checked_at)}
+                            </div>
+                          )}
+                        </td>
+                        <td>
+                          <span className={svc.auto_deploy_enabled ? 'badge badge-healthy' : 'badge badge-info'}>
+                            {svc.auto_deploy_enabled ? 'Auto-Deploy ON' : 'Manual Only'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={svc.webhook_configured ? 'badge badge-healthy' : 'badge badge-warning'}>
+                            {svc.webhook_configured ? 'Configured' : 'Not Configured'}
+                          </span>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Recent Deployments Section */}
       <div className="card">
         <div className="card-header">
           <div>
             <h2 className="card-title">Recent Deployments</h2>
-            <p className="card-subtitle">Latest rollout executions persisted in PostgreSQL</p>
+            <p className="card-subtitle">Latest manual, webhook-triggered, and rollback rollouts persisted in PostgreSQL</p>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button
@@ -244,7 +367,9 @@ export const DashboardView: FC<DashboardViewProps> = ({
                     <td style={{ maxWidth: '220px', wordBreak: 'break-all' }}>
                       <code>{dep.image_tag || '—'}</code>
                     </td>
-                    <td>{dep.trigger_type}</td>
+                    <td>
+                      <span className={getTriggerBadgeClass(dep.trigger_type)}>{dep.trigger_type}</span>
+                    </td>
                     <td>
                       {dep.duration_sec !== null && dep.duration_sec !== undefined
                         ? `${dep.duration_sec}s`
@@ -260,6 +385,63 @@ export const DashboardView: FC<DashboardViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Recent Webhook & CI Sync Activity */}
+      {isAuthenticated && (
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Recent Webhook &amp; CI Sync Activity</h2>
+              <p className="card-subtitle">Audited GitHub delivery receipts, CI verification gates, and failure diagnostics</p>
+            </div>
+          </div>
+
+          {recentDeliveries.length === 0 ? (
+            <EmptyState
+              icon="🔔"
+              title="No webhook deliveries recorded yet"
+              description="Use Check CI & Sync on a registered service or send a signed GitHub webhook once tunnel connectivity is configured."
+            />
+          ) : (
+            <div className="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Service</th>
+                    <th>Delivery ID</th>
+                    <th>Event</th>
+                    <th>Commit</th>
+                    <th>CI</th>
+                    <th>Outcome</th>
+                    <th>Deployment</th>
+                    <th>Received</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentDeliveries.map((del) => (
+                    <tr key={del.id}>
+                      <td style={{ fontWeight: 600 }}>
+                        {del.service_id ? serviceNameById[del.service_id] || `Service #${del.service_id}` : '—'}
+                      </td>
+                      <td><code>{del.delivery_id}</code></td>
+                      <td>{del.event_type}</td>
+                      <td><code>{del.commit_sha ? del.commit_sha.slice(0, 8) : '—'}</code></td>
+                      <td>{del.ci_status || '—'}</td>
+                      <td>
+                        <span className={getDeliveryOutcomeBadge(del.outcome)}>{del.outcome}</span>
+                      </td>
+                      <td>{del.deployment_id ? `#${del.deployment_id}` : '—'}</td>
+                      <td style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
+                        {formatTimestamp(del.received_at)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Infrastructure & Controller Status Panel */}
       <div className="card">

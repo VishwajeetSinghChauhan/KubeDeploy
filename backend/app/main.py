@@ -7,6 +7,7 @@ from app.api.auth import router as auth_router
 from app.api.deployments import router as deployments_router
 from app.api.projects import router as projects_router
 from app.api.services import router as services_router
+from app.api.webhooks import router as webhooks_router
 from app.config import settings
 from app.services.deploy_pipeline import (
     deployment_queue,
@@ -45,6 +46,7 @@ app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(projects_router, prefix=settings.API_V1_STR)
 app.include_router(services_router, prefix=settings.API_V1_STR)
 app.include_router(deployments_router, prefix=settings.API_V1_STR)
+app.include_router(webhooks_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/health", tags=["System"])

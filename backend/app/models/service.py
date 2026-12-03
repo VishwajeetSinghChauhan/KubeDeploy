@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
-from sqlalchemy import Integer, Identity, String, Text, DateTime, ForeignKey, UniqueConstraint, text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Identity, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
@@ -8,6 +8,7 @@ from app.database import Base
 if TYPE_CHECKING:
     from app.models.deployment import Deployment
     from app.models.project import Project
+    from app.models.webhook_delivery import WebhookDelivery
 
 
 class Service(Base):
@@ -54,6 +55,18 @@ class Service(Base):
     )
     current_image: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     last_healthy_img: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    auto_deploy_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    ci_required: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    webhook_secret_encrypted: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    last_ci_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    last_ci_commit_sha: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    last_ci_checked_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
@@ -71,6 +84,9 @@ class Service(Base):
     project: Mapped["Project"] = relationship("Project", back_populates="services")
     deployments: Mapped[list["Deployment"]] = relationship(
         "Deployment", back_populates="service", cascade="all, delete-orphan"
+    )
+    webhook_deliveries: Mapped[list["WebhookDelivery"]] = relationship(
+        "WebhookDelivery", back_populates="service", passive_deletes=True
     )
 
     def __repr__(self) -> str:

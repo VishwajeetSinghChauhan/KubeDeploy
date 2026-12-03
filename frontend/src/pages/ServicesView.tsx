@@ -12,11 +12,14 @@ import {
   scaleServiceApi,
 } from '../api/deployments'
 import { DeploymentMonitorPanel } from '../components/DeploymentMonitorPanel'
+import { ServiceCiCdPanel } from '../components/ServiceCiCdPanel'
 import { EmptyState } from '../components/EmptyState'
 import { Deployment, Project, Service, ServicePodLogs, ServiceRuntime } from '../types'
 import {
   formatTimestamp,
+  getCiStatusBadge,
   getDeploymentBadgeClass,
+  getTriggerBadgeClass,
   getValidRollbackTargets,
   isActiveDeploymentStatus,
 } from '../utils/deploymentStatus'
@@ -430,6 +433,7 @@ export const ServicesView: FC<ServicesViewProps> = ({
                     <tr>
                       <th>Service</th>
                       <th>Project / Namespace</th>
+                      <th>CI / Auto-Deploy</th>
                       <th>Kubernetes Runtime</th>
                       <th>Ports &amp; Health</th>
                       <th>Target Replicas</th>
@@ -440,6 +444,7 @@ export const ServicesView: FC<ServicesViewProps> = ({
                     {services.map((svc) => {
                       const rt = runtimesByService[svc.id]
                       const badge = getRuntimeBadge(rt)
+                      const ciBadge = getCiStatusBadge(svc.last_ci_status)
                       return (
                         <tr key={svc.id}>
                           <td>
@@ -460,6 +465,17 @@ export const ServicesView: FC<ServicesViewProps> = ({
                                 {svc.project_namespace}
                               </span>
                             )}
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+                              <span className={ciBadge.cls}>{ciBadge.label}</span>
+                              <span className={svc.auto_deploy_enabled ? 'badge badge-healthy' : 'badge badge-info'}>
+                                {svc.auto_deploy_enabled ? 'Auto CD ON' : 'Manual Only'}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: '0.2rem' }}>
+                              CI SHA: <code>{svc.last_ci_commit_sha ? svc.last_ci_commit_sha.slice(0, 8) : '—'}</code>
+                            </div>
                           </td>
                           <td>
                             <span className={badge.cls}>
@@ -750,6 +766,24 @@ export const ServicesView: FC<ServicesViewProps> = ({
                 </div>
               </div>
 
+              {/* GitHub CI/CD & Webhook Automation Panel */}
+              {token && (
+                <ServiceCiCdPanel
+                  token={token}
+                  service={selectedService}
+                  hasActiveDeployment={selectedHasActiveDeployment}
+                  onDeploymentQueued={(depId) => {
+                    setActiveDeploymentId(depId)
+                    refreshSelectedServiceContext(token, selectedService.id)
+                    onDataChanged()
+                  }}
+                  onUpdated={() => {
+                    refreshSelectedServiceContext(token, selectedService.id)
+                    onDataChanged()
+                  }}
+                />
+              )}
+
               {/* Live Kubernetes Pods Table */}
               <h3 style={{ fontSize: '0.82rem', fontWeight: 600, color: '#9ca3af', marginBottom: '0.5rem', textTransform: 'uppercase' }}>
                 Live Kubernetes Pods ({selectedRuntime?.pods.length ?? 0})
@@ -876,7 +910,9 @@ export const ServicesView: FC<ServicesViewProps> = ({
                         {serviceDeployments.slice(0, 5).map((dep) => (
                           <tr key={dep.id}>
                             <td>#{dep.id}</td>
-                            <td>{dep.trigger_type}</td>
+                            <td>
+                              <span className={getTriggerBadgeClass(dep.trigger_type)}>{dep.trigger_type}</span>
+                            </td>
                             <td>
                               <span className={getDeploymentBadgeClass(dep.status)}>
                                 <span className="badge-dot" />

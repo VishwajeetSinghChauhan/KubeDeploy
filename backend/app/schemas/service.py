@@ -202,6 +202,12 @@ class ServiceResponse(BaseModel):
     env_vars: list[EnvVarItem] = Field(default_factory=list)
     current_image: Optional[str] = None
     last_healthy_img: Optional[str] = None
+    auto_deploy_enabled: bool = False
+    ci_required: bool = True
+    webhook_configured: bool = False
+    last_ci_status: Optional[str] = None
+    last_ci_commit_sha: Optional[str] = None
+    last_ci_checked_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
 
@@ -227,6 +233,12 @@ def service_to_response(service: Service) -> ServiceResponse:
         env_vars=masked_items,
         current_image=service.current_image,
         last_healthy_img=service.last_healthy_img,
+        auto_deploy_enabled=bool(getattr(service, "auto_deploy_enabled", False)),
+        ci_required=bool(getattr(service, "ci_required", True)),
+        webhook_configured=bool(getattr(service, "webhook_secret_encrypted", None)),
+        last_ci_status=getattr(service, "last_ci_status", None),
+        last_ci_commit_sha=getattr(service, "last_ci_commit_sha", None),
+        last_ci_checked_at=getattr(service, "last_ci_checked_at", None),
         created_at=service.created_at,
         updated_at=service.updated_at,
     )
