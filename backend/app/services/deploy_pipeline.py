@@ -22,6 +22,10 @@ from typing import Any, Callable, Optional
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.encryption import EncryptionConfigError, SecretDecryptionError
+from app.core.metrics import (
+    KUBEDEPLOY_DEPLOYMENTS_ACTIVE,
+    record_deployment_outcome,
+)
 from app.core.git_providers import (
     validate_dockerfile_path,
     validate_git_branch,
@@ -422,6 +426,9 @@ def recover_interrupted_deployments(
             dep.error_summary = (
                 f"Deployment interrupted during stage '{stage}' due to control-plane restart."
             )
+            record_deployment_outcome(
+                dep.trigger_type, dep.status, dep.duration_sec
+            )
             recovered += 1
 
         if recovered:
@@ -441,6 +448,7 @@ def execute_deployment_job(
     db = session_factory()
     secret_vals_for_scrub: list[str] = []
     clone_workspace_root: Optional[Path] = None
+    active_counted = False
 
     try:
         deployment = (
@@ -453,6 +461,9 @@ def execute_deployment_job(
             return
         if deployment.status not in ACTIVE_DEPLOYMENT_STATUSES:
             return
+
+        KUBEDEPLOY_DEPLOYMENTS_ACTIVE.inc()
+        active_counted = True
 
         service = deployment.service
         project = service.project
@@ -475,6 +486,9 @@ def execute_deployment_job(
             deployment.duration_sec = _compute_duration_sec(deployment.started_at, now)
             deployment.error_summary = sanitized
             db.commit()
+            record_deployment_outcome(
+                deployment.trigger_type, deployment.status, deployment.duration_sec
+            )
 
         image_tag: Optional[str] = deployment.image_tag
 
@@ -631,6 +645,9 @@ def execute_deployment_job(
         deployment.duration_sec = _compute_duration_sec(deployment.started_at, now)
         deployment.error_summary = None
         db.commit()
+        record_deployment_outcome(
+            deployment.trigger_type, deployment.status, deployment.duration_sec
+        )
         log_writer.write_line(f"Deployment #{deployment.id} succeeded with image '{image_tag}'.")
     except Exception as exc:
         logger.exception("Unhandled error in deployment job %s", deployment_id)
@@ -645,9 +662,14 @@ def execute_deployment_job(
                     f"Unexpected pipeline failure: {exc}", secret_vals_for_scrub
                 )[:1000]
                 db.commit()
+                record_deployment_outcome(
+                    deployment.trigger_type, deployment.status, deployment.duration_sec
+                )
         except Exception:
             db.rollback()
     finally:
+        if active_counted:
+            KUBEDEPLOY_DEPLOYMENTS_ACTIVE.dec()
         secret_vals_for_scrub.clear()
         if clone_workspace_root is not None:
             try:

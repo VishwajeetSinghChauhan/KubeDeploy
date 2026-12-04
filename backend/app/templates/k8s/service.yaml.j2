@@ -9,6 +9,10 @@ metadata:
     app.kubernetes.io/part-of: {{ project_name | tojson }}
     kubedeploy.io/project-id: {{ project_id | string | tojson }}
     kubedeploy.io/service-id: {{ service_id | string | tojson }}
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: "/metrics"
+    prometheus.io/port: {{ internal_port | string | tojson }}
 spec:
   type: ClusterIP
   selector:

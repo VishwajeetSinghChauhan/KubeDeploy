@@ -132,3 +132,41 @@ export function getDeliveryOutcomeBadge(outcome: string): string {
 export function isServiceDeployedAndHealthy(runtime?: ServiceRuntime | null): boolean {
   return Boolean(runtime && runtime.deployed && runtime.runtime_status === 'RUNNING')
 }
+
+export function formatCpuMillicores(millicores?: number | null): string {
+  if (millicores === null || millicores === undefined || Number.isNaN(millicores)) return '—'
+  return `${millicores.toFixed(1)}m`
+}
+
+export function formatMemoryMib(mib?: number | null): string {
+  if (mib === null || mib === undefined || Number.isNaN(mib)) return '—'
+  return `${mib.toFixed(1)} MiB`
+}
+
+export function getAlertStateBadgeClass(state: string): string {
+  const norm = state.toLowerCase()
+  if (norm === 'firing') return 'badge badge-danger'
+  if (norm === 'pending') return 'badge badge-warning'
+  return 'badge badge-healthy'
+}
+
+export function formatRequestRate(rps?: number | null): string {
+  if (rps === null || rps === undefined || Number.isNaN(rps)) return 'Unavailable'
+  return `${rps.toFixed(2)} req/s`
+}
+
+export function formatErrorRatePct(pct?: number | null): string {
+  if (pct === null || pct === undefined || Number.isNaN(pct)) return 'Unavailable'
+  return `${pct.toFixed(2)}%`
+}
+
+export function formatLatencyMs(ms?: number | null): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return 'Unavailable'
+  return `${ms.toFixed(1)} ms`
+}
+
+export function getScrapeTargetBadge(up?: boolean | null): { cls: string; label: string } {
+  if (up === true) return { cls: 'badge badge-healthy', label: 'UP' }
+  if (up === false) return { cls: 'badge badge-danger', label: 'DOWN' }
+  return { cls: 'badge badge-info', label: 'NOT SCRAPED' }
+}

@@ -5,10 +5,12 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.auth import router as auth_router
 from app.api.deployments import router as deployments_router
+from app.api.monitoring import router as monitoring_router
 from app.api.projects import router as projects_router
 from app.api.services import router as services_router
 from app.api.webhooks import router as webhooks_router
 from app.config import settings
+from app.core.metrics import register_metrics
 from app.services.deploy_pipeline import (
     deployment_queue,
     recover_interrupted_deployments,
@@ -47,6 +49,8 @@ app.include_router(projects_router, prefix=settings.API_V1_STR)
 app.include_router(services_router, prefix=settings.API_V1_STR)
 app.include_router(deployments_router, prefix=settings.API_V1_STR)
 app.include_router(webhooks_router, prefix=settings.API_V1_STR)
+app.include_router(monitoring_router, prefix=settings.API_V1_STR)
+register_metrics(app)
 
 
 @app.get("/health", tags=["System"])
