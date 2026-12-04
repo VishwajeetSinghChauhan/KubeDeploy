@@ -1,0 +1,105 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: kubedeploy
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    rule_files:
+      - /etc/prometheus/rules/*.yml
+
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets: ["kube-state-metrics.monitoring.svc.cluster.local:8080"]
+
+      - job_name: kubernetes-nodes-cadvisor
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+          insecure_skip_verify: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - action: labelmap
+            regex: __meta_kubernetes_node_label_(.+)
+          - target_label: node
+            source_labels: [__meta_kubernetes_node_name]
+
+      - job_name: kubedeploy-microservices
+        kubernetes_sd_configs:
+          - role: endpoints
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_namespace]
+            action: keep
+            regex: proj-.*
+          - source_labels: [__meta_kubernetes_service_label_app_kubernetes_io_managed_by]
+            action: keep
+            regex: kubedeploy
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_service_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_service_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_service_name]
+            target_label: service
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+
+      # Note on Windows-hosted KubeDeploy backend:
+      # Backend binds strictly to 127.0.0.1:8000 (not reachable via host.docker.internal
+      # from kind containers without opening a dedicated /metrics-only bridge/listener).
+      # Kept unexposed pending separate connectivity approval.
+
+  alerts.yml: |
+    groups:
+      - name: kubedeploy.workload.alerts
+        rules:
+          - alert: PodNotReady
+            expr: kube_pod_status_ready{condition="true", namespace=~"proj-.*|monitoring"} == 0
+            for: 2m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is not ready"
+              description: "Pod readiness probe has reported not ready for more than 2 minutes."
+
+          - alert: HighPodRestarts
+            expr: increase(kube_pod_container_status_restarts_total{namespace=~"proj-.*|monitoring"}[15m]) >= 3
+            for: 0m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Container {{ $labels.container }} in {{ $labels.namespace }}/{{ $labels.pod }} restarting frequently"
+              description: "Container experienced at least 3 restarts in the last 15 minutes."
+
+          - alert: ControlPlaneDown
+            expr: up{job=~"prometheus|kube-state-metrics"} == 0
+            for: 1m
+            labels:
+              severity: critical
+            annotations:
+              summary: "Monitoring target {{ $labels.job }} is unreachable"
+              description: "Prometheus lost connectivity to {{ $labels.job }} for more than 1 minute."

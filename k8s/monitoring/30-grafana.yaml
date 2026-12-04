@@ -1,0 +1,481 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-provisioning
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/part-of: kubedeploy
+data:
+  datasource.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        uid: prometheus
+        access: proxy
+        url: http://prometheus.monitoring.svc.cluster.local:9090
+        isDefault: true
+        editable: false
+  dashboards.yml: |
+    apiVersion: 1
+    providers:
+      - name: KubeDeploy
+        orgId: 1
+        folder: KubeDeploy
+        type: file
+        disableDeletion: true
+        editable: false
+        updateIntervalSeconds: 10
+        options:
+          path: /etc/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/part-of: kubedeploy
+data:
+  kubedeploy-overview.json: |
+    {
+      "id": null,
+      "uid": "kubedeploy-overview",
+      "title": "KubeDeploy Cluster & Microservices Overview",
+      "tags": ["kubedeploy", "kubernetes", "monitoring"],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 2,
+      "refresh": "15s",
+      "panels": [
+        {
+          "id": 1,
+          "type": "stat",
+          "title": "Available Replicas (proj-ecommerce-demo)",
+          "gridPos": {"h": 5, "w": 5, "x": 0, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "expr": "sum(kube_deployment_status_replicas_available{namespace=\"proj-ecommerce-demo\"})",
+              "legendFormat": "Available",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 2,
+          "type": "stat",
+          "title": "Desired Replicas (proj-ecommerce-demo)",
+          "gridPos": {"h": 5, "w": 5, "x": 5, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "expr": "sum(kube_deployment_spec_replicas{namespace=\"proj-ecommerce-demo\"})",
+              "legendFormat": "Desired",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "type": "stat",
+          "title": "Firing Alerts",
+          "gridPos": {"h": 5, "w": 4, "x": 10, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "expr": "count(ALERTS{alertstate=\"firing\"}) or vector(0)",
+              "legendFormat": "Firing",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "type": "stat",
+          "title": "Restart Events (Selected Window)",
+          "description": "Actual container restart events occurring inside the selected Grafana time window.",
+          "gridPos": {"h": 5, "w": 5, "x": 14, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "expr": "round(sum(increase(kube_pod_container_status_restarts_total{namespace=\"proj-ecommerce-demo\"}[$__range])))",
+              "legendFormat": "Window Events",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 8,
+          "type": "stat",
+          "title": "Cumulative Pod Restarts (Lifetime)",
+          "description": "Cumulative Kubernetes container restart counter across proj-ecommerce-demo pods since container creation.",
+          "gridPos": {"h": 5, "w": 5, "x": 19, "y": 0},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "expr": "sum(kube_pod_container_status_restarts_total{namespace=\"proj-ecommerce-demo\"})",
+              "legendFormat": "Cumulative",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 5,
+          "type": "timeseries",
+          "title": "Application CPU Usage (millicores)",
+          "description": "CPU usage for User Service and Product Service containers in proj-ecommerce-demo (excludes DB and monitoring pods).",
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 2,
+              "unit": "none"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "sum by (container, pod) (rate(container_cpu_usage_seconds_total{namespace=\"proj-ecommerce-demo\", container=~\"user-service|product-service\", pod!~\".*-db-.*\"}[2m])) * 1000",
+              "legendFormat": "{{container}} ({{pod}})",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 6,
+          "type": "timeseries",
+          "title": "Application Memory Usage (MiB)",
+          "description": "Working set memory for User Service and Product Service containers in proj-ecommerce-demo (excludes DB and monitoring pods).",
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 1,
+              "unit": "decmbytes"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "sum by (container, pod) (container_memory_working_set_bytes{namespace=\"proj-ecommerce-demo\", container=~\"user-service|product-service\", pod!~\".*-db-.*\"}) / 1048576",
+              "legendFormat": "{{container}} ({{pod}})",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 7,
+          "type": "table",
+          "title": "Deployment Replica Availability (proj-ecommerce-demo)",
+          "gridPos": {"h": 7, "w": 24, "x": 0, "y": 13},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "targets": [
+            {
+              "expr": "sum by (namespace, deployment) (kube_deployment_status_replicas_available{namespace=\"proj-ecommerce-demo\"})",
+              "format": "table",
+              "instant": true,
+              "refId": "A"
+            },
+            {
+              "expr": "sum by (namespace, deployment) (kube_deployment_spec_replicas{namespace=\"proj-ecommerce-demo\"})",
+              "format": "table",
+              "instant": true,
+              "refId": "B"
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true
+                }
+              }
+            },
+            {
+              "id": "merge",
+              "options": {}
+            },
+            {
+              "id": "organize",
+              "options": {
+                "indexByName": {
+                  "namespace": 0,
+                  "deployment": 1,
+                  "Value #A": 2,
+                  "Value #B": 3
+                },
+                "renameByName": {
+                  "namespace": "Namespace",
+                  "deployment": "Deployment",
+                  "Value #A": "Available Replicas",
+                  "Value #B": "Desired Replicas"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "id": 9,
+          "type": "timeseries",
+          "title": "Monitoring Infrastructure Memory (MiB)",
+          "description": "Working set memory for Prometheus, Grafana, and kube-state-metrics pods in monitoring namespace.",
+          "gridPos": {"h": 7, "w": 12, "x": 0, "y": 20},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 1,
+              "unit": "decmbytes"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "sum by (container, pod) (container_memory_working_set_bytes{namespace=\"monitoring\", container!=\"\", container!=\"POD\"}) / 1048576",
+              "legendFormat": "{{container}} ({{pod}})",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 10,
+          "type": "timeseries",
+          "title": "Monitoring Infrastructure CPU (millicores)",
+          "description": "CPU usage for Prometheus, Grafana, and kube-state-metrics pods in monitoring namespace.",
+          "gridPos": {"h": 7, "w": 12, "x": 12, "y": 20},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 2,
+              "unit": "none"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "sum by (container, pod) (rate(container_cpu_usage_seconds_total{namespace=\"monitoring\", container!=\"\", container!=\"POD\"}[2m])) * 1000",
+              "legendFormat": "{{container}} ({{pod}})",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 11,
+          "type": "timeseries",
+          "title": "Application HTTP Request Rate (req/s)",
+          "description": "HTTP throughput per microservice from /metrics (available once services expose Prometheus HTTP metrics).",
+          "gridPos": {"h": 7, "w": 8, "x": 0, "y": 27},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 3,
+              "unit": "reqps",
+              "noValue": "Awaiting /metrics scrape"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "sum by (namespace, service) (rate(http_requests_total{namespace=~\"proj-.*\"}[2m]))",
+              "legendFormat": "{{namespace}}/{{service}}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 12,
+          "type": "timeseries",
+          "title": "Application HTTP 5xx Error %",
+          "description": "Percentage of HTTP 5xx responses per microservice. Displays Unavailable until /metrics is scraped; shows 0% when scraped traffic has zero 5xx errors.",
+          "gridPos": {"h": 7, "w": 8, "x": 8, "y": 27},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 2,
+              "unit": "percent",
+              "noValue": "Awaiting /metrics scrape"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "((sum by (namespace, service) (rate(http_requests_total{namespace=~\"proj-.*\", status_code=~\"5..\"}[2m])) or (0 * sum by (namespace, service) (rate(http_requests_total{namespace=~\"proj-.*\"}[2m])))) / clamp_min(sum by (namespace, service) (rate(http_requests_total{namespace=~\"proj-.*\"}[2m])), 1e-9)) * 100",
+              "legendFormat": "{{namespace}}/{{service}}",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 13,
+          "type": "timeseries",
+          "title": "Application p95 Request Latency (ms)",
+          "description": "95th percentile HTTP request duration per microservice (in milliseconds).",
+          "gridPos": {"h": 7, "w": 8, "x": 16, "y": 27},
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {
+            "defaults": {
+              "decimals": 1,
+              "unit": "ms",
+              "noValue": "Awaiting HTTP traffic"
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "expr": "histogram_quantile(0.95, sum by (le, namespace, service) (rate(http_request_duration_seconds_bucket{namespace=~\"proj-.*\"}[5m]))) * 1000",
+              "legendFormat": "{{namespace}}/{{service}}",
+              "refId": "A"
+            }
+          ]
+        }
+      ]
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/part-of: kubedeploy
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: grafana
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: grafana
+        app.kubernetes.io/part-of: kubedeploy
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.3.1
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 472
+            runAsGroup: 472
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: admin-user
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: admin-password
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES
+              value: "false"
+            - name: GF_SERVER_ROOT_URL
+              value: "http://localhost:3000"
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 100m
+              memory: 96Mi
+            limits:
+              cpu: 250m
+              memory: 192Mi
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            periodSeconds: 5
+            failureThreshold: 36
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: provisioning-datasource
+              mountPath: /etc/grafana/provisioning/datasources/datasource.yml
+              subPath: datasource.yml
+            - name: provisioning-dashboards
+              mountPath: /etc/grafana/provisioning/dashboards/dashboards.yml
+              subPath: dashboards.yml
+            - name: dashboards-json
+              mountPath: /etc/grafana/dashboards
+            - name: grafana-storage
+              mountPath: /var/lib/grafana
+      volumes:
+        - name: provisioning-datasource
+          configMap:
+            name: grafana-provisioning
+            items:
+              - key: datasource.yml
+                path: datasource.yml
+        - name: provisioning-dashboards
+          configMap:
+            name: grafana-provisioning
+            items:
+              - key: dashboards.yml
+                path: dashboards.yml
+        - name: dashboards-json
+          configMap:
+            name: grafana-dashboards
+            items:
+              - key: kubedeploy-overview.json
+                path: kubedeploy-overview.json
+        - name: grafana-storage
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: grafana
+    app.kubernetes.io/part-of: kubedeploy
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      protocol: TCP

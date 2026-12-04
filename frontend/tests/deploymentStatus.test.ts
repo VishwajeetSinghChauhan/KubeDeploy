@@ -3,8 +3,15 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   computeStageStepStates,
+  formatCpuMillicores,
+  formatErrorRatePct,
+  formatLatencyMs,
+  formatMemoryMib,
+  formatRequestRate,
+  getAlertStateBadgeClass,
   getCiStatusBadge,
   getDeliveryOutcomeBadge,
+  getScrapeTargetBadge,
   getTriggerBadgeClass,
   getValidRollbackTargets,
   isServiceDeployedAndHealthy,
@@ -116,4 +123,35 @@ test('webhook UI never persists secrets to localStorage or sessionStorage', () =
   assert.equal(cicdPanelSource.includes('sessionStorage'), false)
   assert.equal(webhookApiSource.includes('localStorage'), false)
   assert.equal(webhookApiSource.includes('sessionStorage'), false)
+})
+
+test('monitoring telemetry formatters and alert badges handle missing and active values cleanly', () => {
+  assert.equal(formatCpuMillicores(null), '—')
+  assert.equal(formatCpuMillicores(undefined), '—')
+  assert.equal(formatCpuMillicores(12.34), '12.3m')
+  assert.equal(formatMemoryMib(null), '—')
+  assert.equal(formatMemoryMib(128.46), '128.5 MiB')
+  assert.equal(getAlertStateBadgeClass('firing'), 'badge badge-danger')
+  assert.equal(getAlertStateBadgeClass('pending'), 'badge badge-warning')
+  assert.equal(getAlertStateBadgeClass('inactive'), 'badge badge-healthy')
+
+  // Distinguish genuine zero HTTP metrics from unavailable (null/undefined) metrics
+  assert.equal(formatRequestRate(null), 'Unavailable')
+  assert.equal(formatRequestRate(0), '0.00 req/s')
+  assert.equal(formatRequestRate(4.256), '4.26 req/s')
+  assert.equal(formatErrorRatePct(null), 'Unavailable')
+  assert.equal(formatErrorRatePct(0), '0.00%')
+  assert.equal(formatErrorRatePct(2.5), '2.50%')
+  assert.equal(formatLatencyMs(null), 'Unavailable')
+  assert.equal(formatLatencyMs(18.34), '18.3 ms')
+  assert.deepEqual(getScrapeTargetBadge(true), { cls: 'badge badge-healthy', label: 'UP' })
+  assert.deepEqual(getScrapeTargetBadge(false), { cls: 'badge badge-danger', label: 'DOWN' })
+  assert.deepEqual(getScrapeTargetBadge(null), { cls: 'badge badge-info', label: 'NOT SCRAPED' })
+
+  const monView = readFileSync(
+    new URL('../src/pages/MonitoringView.tsx', import.meta.url),
+    'utf-8'
+  )
+  assert.equal(monView.includes('Day 7'), false)
+  assert.equal(monView.includes('getMonitoringOverviewApi'), true)
 })

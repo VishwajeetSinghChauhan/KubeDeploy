@@ -196,3 +196,51 @@ export interface CISyncResponse {
   deployment_id?: number | null
   detail: string
 }
+
+export interface ServiceTelemetryItem {
+  service_id: number
+  service_name: string
+  namespace: string
+  cpu_millicores?: number | null
+  memory_mib?: number | null
+  ready_replicas?: number | null
+  desired_replicas?: number | null
+  pod_restarts: number
+  running_pods: number
+  app_metrics_up?: boolean | null
+  request_rate_rps?: number | null
+  error_rate_5xx_pct?: number | null
+  p95_latency_ms?: number | null
+}
+
+export interface MonitoringPodMetricItem {
+  name: string
+  namespace: string
+  cpu_millicores?: number | null
+  memory_mib?: number | null
+  restarts: number
+  ready: boolean
+}
+
+export interface MonitoringAlertItem {
+  name: string
+  severity: string
+  state: string
+  namespace?: string | null
+  pod?: string | null
+  summary: string
+}
+
+export interface MonitoringOverview {
+  prometheus_connected: boolean
+  prometheus_url: string
+  grafana_url: string
+  grafana_dashboard_url: string
+  targets_up: number
+  targets_total: number
+  services: ServiceTelemetryItem[]
+  monitoring_pods: MonitoringPodMetricItem[]
+  alerts: MonitoringAlertItem[]
+  checked_at: string
+  error?: string | null
+}

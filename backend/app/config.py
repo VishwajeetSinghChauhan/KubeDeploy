@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     GITHUB_API_TIMEOUT_SEC: int = 10
     GITHUB_CI_READ_TOKEN: str | None = None
 
+    # Monitoring Stack Integration (Phase 6B - bounded read-only local access)
+    PROMETHEUS_URL: str = "http://127.0.0.1:9090"
+    GRAFANA_URL: str = "http://127.0.0.1:3000"
+    PROMETHEUS_TIMEOUT_SEC: float = 3.0
+
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",

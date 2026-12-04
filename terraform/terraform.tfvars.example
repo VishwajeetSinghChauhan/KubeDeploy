@@ -1,0 +1,11 @@
+# Example overrides for KubeDeploy monitoring infrastructure (no secrets stored here)
+kubeconfig_path                 = "~/.kube/config"
+kube_context                    = "kind-devops-platform"
+monitoring_namespace            = "monitoring"
+prometheus_service_account_name = "prometheus"
+
+quota_pods            = 6
+quota_requests_cpu    = "500m"
+quota_requests_memory = "512Mi"
+quota_limits_cpu      = "1500m"
+quota_limits_memory   = "1Gi"
