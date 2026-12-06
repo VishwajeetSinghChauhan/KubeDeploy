@@ -44,14 +44,30 @@ export interface Service {
   health_path: string
   replicas: number
   env_vars: EnvVarItem[]
+  database_mode?: DatabaseMode
+  db_storage_size?: string
+  db_name?: string | null
+  db_status?: string | null
+  db_last_error?: string | null
+  db_provisioned_at?: string | null
   current_image?: string | null
   last_healthy_img?: string | null
+  deployed_commit_sha?: string | null
   auto_deploy_enabled: boolean
+  auto_deploy_mode?: AutoDeployMode
+  poll_interval_sec?: number
   ci_required: boolean
   webhook_configured: boolean
   last_ci_status?: string | null
   last_ci_commit_sha?: string | null
   last_ci_checked_at?: string | null
+  latest_remote_commit_sha?: string | null
+  last_poll_at?: string | null
+  last_poll_status?: string | null
+  last_poll_error?: string | null
+  auto_rollback_enabled?: boolean
+  last_failed_commit_sha?: string | null
+  last_failed_at?: string | null
   created_at: string
   updated_at: string
 }
@@ -68,7 +84,11 @@ export type DeploymentStatus =
   | 'DEPLOY_FAILED'
   | 'HEALTH_CHECK_FAILED'
 
-export type DeploymentTrigger = 'MANUAL' | 'ROLLBACK' | 'WEBHOOK'
+export type AutoDeployMode = 'webhook' | 'ci_polling' | 'both'
+
+export type DatabaseMode = 'none' | 'external' | 'managed_postgres'
+
+export type DeploymentTrigger = 'MANUAL' | 'ROLLBACK' | 'AUTO_ROLLBACK' | 'WEBHOOK' | 'CI_POLL'
 
 export interface Deployment {
   id: number
@@ -83,6 +103,8 @@ export interface Deployment {
   current_stage: string
   log_file_path?: string | null
   error_summary?: string | null
+  rollback_of_deployment_id?: number | null
+  has_rollback_snapshot?: boolean
   started_at: string
   finished_at?: string | null
   duration_sec?: number | null
@@ -156,12 +178,24 @@ export interface WebhookConfig {
   git_repo_url: string
   git_branch: string
   auto_deploy_enabled: boolean
+  auto_deploy_mode?: AutoDeployMode
+  poll_interval_sec?: number
+  effective_poll_interval_sec?: number | null
   ci_required: boolean
+  auto_rollback_enabled?: boolean
+  auto_rollback_ready?: boolean
   webhook_configured: boolean
   webhook_endpoint: string
+  latest_remote_commit_sha?: string | null
   last_ci_status?: string | null
   last_ci_commit_sha?: string | null
   last_ci_checked_at?: string | null
+  deployed_commit_sha?: string | null
+  last_failed_commit_sha?: string | null
+  last_poll_at?: string | null
+  last_poll_status?: string | null
+  last_poll_error?: string | null
+  ci_polling_active?: boolean
 }
 
 export interface WebhookSecretGenerateResponse {

@@ -4,6 +4,7 @@ from fastapi.security import OAuth2PasswordBearer
 import jwt
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import get_db
 from app.models.user import User, UserRole
 from app.core.security import decode_access_token
@@ -60,3 +61,17 @@ def require_role(required_role: UserRole) -> Callable[[User], User]:
             )
         return current_user
     return role_checker
+
+
+def require_trusted_deploy_user(current_user: User = Depends(get_current_user)) -> User:
+    """Restricts deployment/build mutations in hosted production mode to trusted users/admins."""
+    if not settings.is_production:
+        return current_user
+    trusted = settings.trusted_deploy_usernames
+    is_admin = current_user.role == UserRole.ADMIN
+    if is_admin or current_user.username.lower() in trusted:
+        return current_user
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Production deployment operations are restricted to authorized trusted operators.",
+    )

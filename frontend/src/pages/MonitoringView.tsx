@@ -4,6 +4,7 @@ import { listServicesApi } from '../api/services'
 import { getServiceRuntimeApi } from '../api/deployments'
 import { getMonitoringOverviewApi } from '../api/monitoring'
 import { EmptyState } from '../components/EmptyState'
+import { CompactCodeCell } from '../components/CompactCodeCell'
 import { ClusterHealth, MonitoringOverview, Service, ServiceRuntime } from '../types'
 import {
   formatCpuMillicores,
@@ -115,7 +116,7 @@ export const MonitoringView: FC<MonitoringViewProps> = ({
             target="_blank"
             rel="noopener noreferrer"
             className="btn btn-primary"
-            title="Opens local Grafana dashboard (requires kubectl -n monitoring port-forward svc/grafana 3000:3000)"
+            title="Opens Grafana dashboard configured by backend GRAFANA_URL (use port-forward in local cluster mode)"
           >
             Open Grafana
           </a>
@@ -156,7 +157,7 @@ export const MonitoringView: FC<MonitoringViewProps> = ({
                 {overview.error}
               </div>
               <div style={{ fontSize: '0.75rem', color: '#9ca3af', marginTop: '0.35rem' }}>
-                Local access: <code>kubectl --context kind-devops-platform -n monitoring port-forward svc/prometheus 9090:9090</code>
+                Cluster port-forward: <code>kubectl -n monitoring port-forward svc/prometheus 9090:9090</code>
               </div>
             </div>
           )}
@@ -293,8 +294,14 @@ export const MonitoringView: FC<MonitoringViewProps> = ({
                           <td>{formatRequestRate(tel?.request_rate_rps)}</td>
                           <td>{formatErrorRatePct(tel?.error_rate_5xx_pct)}</td>
                           <td>{formatLatencyMs(tel?.p95_latency_ms)}</td>
-                          <td style={{ maxWidth: '220px', wordBreak: 'break-all' }}>
-                            <code>{rt?.running_image || 'None'}</code>
+                          <td>
+                            <CompactCodeCell
+                              value={rt?.running_image}
+                              emptyText="None"
+                              isImage={true}
+                              maxWidth="270px"
+                              copyLabel="running image"
+                            />
                           </td>
                         </tr>
                       )

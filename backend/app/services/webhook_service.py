@@ -26,8 +26,11 @@ from app.core.encryption import (
     decrypt_env_value,
     encrypt_env_value,
 )
-from app.core.git_providers import canonicalize_github_repo_key
-from app.models.service import Service
+from app.core.git_providers import (
+    canonicalize_github_repo_key,
+    enforce_approved_git_repository,
+)
+from app.models.service import AutoDeployMode, Service
 from app.models.webhook_delivery import WebhookDelivery
 from app.schemas.webhook import (
     CISyncResponse,
@@ -36,6 +39,7 @@ from app.schemas.webhook import (
 )
 from app.services import deploy_pipeline, github_ci_service
 from app.services.deploy_pipeline import (
+    AutomationDisabledError,
     DeploymentConfigError,
     DuplicateDeploymentError,
 )
@@ -120,24 +124,98 @@ async def read_bounded_request_body(request: Request, max_bytes: Optional[int] =
     return b"".join(chunks)
 
 
-def build_webhook_config_response(service: Service) -> WebhookConfigResponse:
+def build_webhook_config_response(
+    service: Service, db: Optional[Session] = None
+) -> WebhookConfigResponse:
+    from app.services.ci_poller import (
+        ci_polling_manager,
+        compute_effective_poll_interval,
+    )
+
+    deployed_sha = deploy_pipeline.get_deployed_commit_sha(db, service) if db is not None else None
+    auto_rollback_ready = False
+    if db is not None:
+        from app.models.deployment import Deployment, DeploymentStatus
+
+        recent_success = (
+            db.query(Deployment)
+            .filter(
+                Deployment.service_id == service.id,
+                Deployment.status == DeploymentStatus.SUCCESS.value,
+                Deployment.image_tag.isnot(None),
+            )
+            .order_by(Deployment.id.desc())
+            .limit(10)
+            .all()
+        )
+        auto_rollback_ready = any(
+            deploy_pipeline._is_valid_workload_snapshot(
+                d.workload_snapshot, expected_image=d.image_tag
+            )
+            for d in recent_success
+        )
+    mode = str(getattr(service, "auto_deploy_mode", AutoDeployMode.CI_POLLING.value) or AutoDeployMode.CI_POLLING.value)
+    configured_interval = int(getattr(service, "poll_interval_sec", 120) or 120)
+    active_poll_count = 1
+    if db is not None:
+        active_poll_count = max(
+            1,
+            db.query(Service.id)
+            .filter(
+                Service.auto_deploy_enabled.is_(True),
+                Service.auto_deploy_mode.in_(
+                    (AutoDeployMode.CI_POLLING.value, AutoDeployMode.BOTH.value)
+                ),
+            )
+            .count(),
+        )
+    has_tok = github_ci_service.has_github_read_token()
+    effective_interval = (
+        compute_effective_poll_interval(configured_interval, active_poll_count, has_tok)
+        if mode in (AutoDeployMode.CI_POLLING.value, AutoDeployMode.BOTH.value)
+        else None
+    )
+    tok = (settings.GITHUB_CI_READ_TOKEN or "").strip()
+    scrub = [tok] if tok else []
+    raw_err = getattr(service, "last_poll_error", None)
+    clean_err = redact_secrets(str(raw_err), scrub) if raw_err else None
+
     return WebhookConfigResponse(
         service_id=service.id,
         service_name=service.name,
         git_repo_url=service.git_repo_url,
         git_branch=service.git_branch,
         auto_deploy_enabled=bool(service.auto_deploy_enabled),
+        auto_deploy_mode=mode,
+        poll_interval_sec=configured_interval,
+        effective_poll_interval_sec=effective_interval,
         ci_required=bool(service.ci_required),
+        auto_rollback_enabled=bool(getattr(service, "auto_rollback_enabled", False)),
+        auto_rollback_ready=auto_rollback_ready,
         webhook_configured=bool(service.webhook_secret_encrypted),
         webhook_endpoint=f"/api/v1/webhooks/github/{service.id}",
+        latest_remote_commit_sha=getattr(service, "latest_remote_commit_sha", None),
         last_ci_status=service.last_ci_status,
         last_ci_commit_sha=service.last_ci_commit_sha,
         last_ci_checked_at=service.last_ci_checked_at,
+        deployed_commit_sha=deployed_sha,
+        last_failed_commit_sha=getattr(service, "last_failed_commit_sha", None),
+        last_poll_at=getattr(service, "last_poll_at", None),
+        last_poll_status=getattr(service, "last_poll_status", None),
+        last_poll_error=clean_err,
+        ci_polling_active=bool(
+            service.auto_deploy_enabled
+            and mode in (AutoDeployMode.CI_POLLING.value, AutoDeployMode.BOTH.value)
+            and ci_polling_manager.is_running()
+        ),
     )
 
 
 def generate_and_store_webhook_secret(db: Session, service: Service) -> str:
-    """Generates a strong per-service secret, stores Fernet ciphertext, and returns plaintext once."""
+    """Generates a strong per-service secret, stores Fernet ciphertext, and returns plaintext once.
+
+    Does not silently alter `auto_deploy_mode`; mode changes must be explicit and authorized.
+    """
     plaintext_secret = secrets.token_urlsafe(32)
     service.webhook_secret_encrypted = encrypt_env_value(plaintext_secret)
     db.commit()
@@ -146,9 +224,10 @@ def generate_and_store_webhook_secret(db: Session, service: Service) -> str:
 
 
 def revoke_webhook_secret(db: Session, service: Service) -> Service:
-    """Revokes webhook secret and fails closed by disabling auto-deploy."""
+    """Revokes webhook secret and fails closed by disabling auto-deploy when webhook mode is active."""
     service.webhook_secret_encrypted = None
-    service.auto_deploy_enabled = False
+    if service.auto_deploy_mode in (AutoDeployMode.WEBHOOK.value, AutoDeployMode.BOTH.value):
+        service.auto_deploy_enabled = False
     db.commit()
     db.refresh(service)
     return service
@@ -282,6 +361,22 @@ def process_github_webhook(
             detail=f"Automatic webhook deployment is disabled for service '{service.name}'.",
         )
 
+    if service.auto_deploy_mode == AutoDeployMode.CI_POLLING.value:
+        _record_delivery(
+            db,
+            service_id=service.id,
+            delivery_id=delivery_id,
+            delivery_dedup_key=None,
+            event_type=event_type,
+            signature_valid=False,
+            outcome="DISABLED",
+            detail="Webhook ingestion is disabled while automation mode is 'ci_polling'.",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Webhook automation is disabled while service '{service.name}' is in 'ci_polling' mode.",
+        )
+
     if not service.webhook_secret_encrypted:
         _record_delivery(
             db,
@@ -402,11 +497,23 @@ def process_github_webhook(
 
     # Validate repository matches registered service repository (zero trust in payload repo URLs).
     try:
+        enforce_approved_git_repository(service.git_provider, service.git_repo_url)
         expected_repo_key = canonicalize_github_repo_key(service.git_repo_url)
     except ValueError as exc:
+        _record_delivery(
+            db,
+            service_id=service.id,
+            delivery_id=delivery_id,
+            delivery_dedup_key=delivery_id,
+            event_type=event_type,
+            repository_full_name=repo_full_name,
+            signature_valid=True,
+            outcome="REJECTED",
+            detail=str(exc),
+        )
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Configured service repository URL is invalid: {exc}",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
         ) from exc
 
     if not repo_key or repo_key != expected_repo_key:
@@ -556,6 +663,24 @@ def process_github_webhook(
             detail=str(exc),
         )
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except AutomationDisabledError as exc:
+        _record_delivery(
+            db,
+            service_id=service.id,
+            delivery_id=delivery_id,
+            delivery_dedup_key=delivery_id,
+            event_type=event_type,
+            repository_full_name=repo_full_name,
+            git_ref=raw_ref,
+            commit_sha=clean_sha,
+            ci_status=ci_status_label,
+            signature_valid=True,
+            outcome="DISABLED",
+            detail=str(exc),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+        ) from exc
     except DeploymentConfigError as exc:
         _record_delivery(
             db,
@@ -618,6 +743,11 @@ def sync_service_ci_and_deploy(
 ) -> CISyncResponse:
     """Tunnel-free CI Sync: inspects GitHub Actions CI for configured branch and triggers CD if qualifying."""
     try:
+        enforce_approved_git_repository(service.git_provider, service.git_repo_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    try:
         commit_sha, ci_result = github_ci_service.find_latest_successful_branch_commit(
             repo_url=service.git_repo_url,
             branch=service.git_branch,
@@ -628,7 +758,11 @@ def sync_service_ci_and_deploy(
 
     service.last_ci_status = ci_result.status
     service.last_ci_commit_sha = commit_sha or None
-    service.last_ci_checked_at = datetime.now(timezone.utc)
+    service.latest_remote_commit_sha = commit_sha or None
+    now_ts = datetime.now(timezone.utc)
+    service.last_ci_checked_at = now_ts
+    service.last_poll_at = now_ts
+    service.last_poll_error = None
     db.commit()
 
     sync_delivery_id = f"ci-sync-svc{service.id}-{uuid.uuid4().hex[:12]}"
@@ -696,7 +830,10 @@ def sync_service_ci_and_deploy(
             commit_sha=commit_sha,
             commit_message=f"CI Sync verified deploy for {commit_sha[:8]}",
             triggered_by_user_id=triggered_by_user_id,
+            enforce_mode=False,
         )
+    except AutomationDisabledError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except DuplicateDeploymentError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except DeploymentConfigError as exc:

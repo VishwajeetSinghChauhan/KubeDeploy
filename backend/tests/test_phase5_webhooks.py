@@ -147,10 +147,10 @@ def test_webhook_secret_management_rbac_and_encryption(monkeypatch):
         assert r_svc.status_code == 200
         assert plaintext_secret not in r_svc.text
 
-        # Enable auto-deploy, then revoke secret -> fails closed back to auto_deploy_enabled=False
+        # Enable webhook auto-deploy explicitly, then revoke secret -> fails closed back to auto_deploy_enabled=False
         r_enable = client.patch(
             f"/api/v1/services/{svc.id}/webhook",
-            json={"auto_deploy_enabled": True, "ci_required": True},
+            json={"auto_deploy_enabled": True, "auto_deploy_mode": "webhook", "ci_required": True},
             headers={"Authorization": f"Bearer {dev1_tok}"},
         )
         assert r_enable.status_code == 200
@@ -230,7 +230,7 @@ def test_webhook_signature_validation_replay_events_rate_and_limits(monkeypatch)
         assert (
             client.patch(
                 f"/api/v1/services/{svc_id}/webhook",
-                json={"auto_deploy_enabled": True, "ci_required": True},
+                json={"auto_deploy_enabled": True, "auto_deploy_mode": "webhook", "ci_required": True},
                 headers={"Authorization": f"Bearer {dev1_tok}"},
             ).status_code
             == 200
@@ -510,7 +510,7 @@ def test_ci_verification_self_reporter_and_ci_failure_handling(monkeypatch):
         ).json()["webhook_secret"]
         client.patch(
             f"/api/v1/services/{svc_id}/webhook",
-            json={"auto_deploy_enabled": True, "ci_required": True},
+            json={"auto_deploy_enabled": True, "auto_deploy_mode": "webhook", "ci_required": True},
             headers={"Authorization": f"Bearer {dev1_tok}"},
         )
         body = _sample_push_payload(after=sha)
@@ -689,6 +689,9 @@ def test_exact_commit_checkout_and_webhook_failure_preserves_last_healthy(tmp_pa
     db = session_factory()
     try:
         dev1, _dev2, _admin, _proj, svc = _seed_sample_entities(db, key)
+        svc.auto_deploy_enabled = True
+        svc.auto_deploy_mode = "webhook"
+        svc.ci_required = True
         svc.current_image = "devops-local/shop-demo-user-service:00000001-d1"
         svc.last_healthy_img = "devops-local/shop-demo-user-service:00000001-d1"
         db.commit()
@@ -802,10 +805,10 @@ def test_ci_sync_pending_failed_duplicate_rotation_and_rbac_isolation(monkeypatc
             == 403
         )
 
-        # Enable auto-deploy via Admin token
+        # Enable webhook auto-deploy explicitly via Admin token
         r_cfg = client.patch(
             f"/api/v1/services/{svc_id}/webhook",
-            json={"auto_deploy_enabled": True, "ci_required": True},
+            json={"auto_deploy_enabled": True, "auto_deploy_mode": "webhook", "ci_required": True},
             headers={"Authorization": f"Bearer {admin_tok}"},
         )
         assert r_cfg.status_code == 200

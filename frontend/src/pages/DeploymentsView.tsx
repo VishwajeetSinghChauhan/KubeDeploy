@@ -8,8 +8,10 @@ import {
 } from '../api/deployments'
 import { DeploymentMonitorPanel } from '../components/DeploymentMonitorPanel'
 import { EmptyState } from '../components/EmptyState'
+import { CompactCodeCell } from '../components/CompactCodeCell'
 import { Deployment, DeploymentStatus, DeploymentTrigger, Project } from '../types'
 import {
+  FAILED_DEPLOYMENT_STATUSES,
   formatTimestamp,
   getDeploymentBadgeClass,
   getTriggerBadgeClass,
@@ -132,6 +134,15 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
       ? deployments.find((d) => d.id === selectedDeploymentId) || null
       : null
 
+  const recoveriesByTargetId = deployments.reduce<Record<number, Deployment[]>>((acc, item) => {
+    if (item.rollback_of_deployment_id) {
+      const list = acc[item.rollback_of_deployment_id] || []
+      list.push(item)
+      acc[item.rollback_of_deployment_id] = list
+    }
+    return acc
+  }, {})
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.75rem', flexWrap: 'wrap', gap: '0.75rem' }}>
@@ -186,7 +197,9 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
               <option value="all">All Triggers</option>
               <option value="MANUAL">MANUAL</option>
               <option value="WEBHOOK">WEBHOOK</option>
+              <option value="CI_POLL">CI_POLL</option>
               <option value="ROLLBACK">ROLLBACK</option>
+              <option value="AUTO_ROLLBACK">AUTO_ROLLBACK</option>
             </select>
 
             <button
@@ -332,7 +345,10 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                       )
                       .map((dep) => {
                       const canRollback =
-                        dep.status === 'SUCCESS' && Boolean(dep.image_tag && dep.image_tag.trim())
+                        dep.status === 'SUCCESS' &&
+                        Boolean(dep.image_tag && dep.image_tag.trim()) &&
+                        dep.has_rollback_snapshot === true
+                      const linkedRecoveries = recoveriesByTargetId[dep.id] || []
                       return (
                         <tr key={dep.id}>
                           <td style={{ fontWeight: 600 }}>#{dep.id}</td>
@@ -362,11 +378,23 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                               </div>
                             )}
                           </td>
-                          <td style={{ maxWidth: '210px', wordBreak: 'break-all' }}>
-                            <code>{dep.image_tag || '—'}</code>
+                          <td>
+                            <CompactCodeCell value={dep.image_tag} isImage={true} maxWidth="270px" copyLabel="image tag" />
                           </td>
                           <td>
                             <span className={getTriggerBadgeClass(dep.trigger_type)}>{dep.trigger_type}</span>
+                            {dep.rollback_of_deployment_id && (
+                              <div style={{ marginTop: '0.2rem' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{ padding: '0.15rem 0.4rem', fontSize: '0.68rem' }}
+                                  onClick={() => setSelectedDeploymentId(dep.rollback_of_deployment_id!)}
+                                >
+                                  Recovery for #{dep.rollback_of_deployment_id}
+                                </button>
+                              </div>
+                            )}
                           </td>
                           <td>
                             <span className={getDeploymentBadgeClass(dep.status)}>
@@ -376,6 +404,40 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                             <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: '0.15rem' }}>
                               Stage: <code>{dep.current_stage}</code>
                             </div>
+                            {dep.rollback_of_deployment_id && (
+                              <div
+                                style={{
+                                  fontSize: '0.68rem',
+                                  color:
+                                    dep.status === 'SUCCESS'
+                                      ? '#34d399'
+                                      : FAILED_DEPLOYMENT_STATUSES.has(dep.status)
+                                        ? '#fca5a5'
+                                        : '#fcd34d',
+                                  marginTop: '0.15rem',
+                                }}
+                              >
+                                {dep.status === 'SUCCESS'
+                                  ? 'Recovery Succeeded'
+                                  : FAILED_DEPLOYMENT_STATUSES.has(dep.status)
+                                    ? `Recovery Failed (${dep.status})`
+                                    : 'Recovery Running'}
+                              </div>
+                            )}
+                            {linkedRecoveries.map((rec) => (
+                              <div key={rec.id} style={{ marginTop: '0.2rem' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary"
+                                  style={{ padding: '0.15rem 0.4rem', fontSize: '0.68rem' }}
+                                  onClick={() => setSelectedDeploymentId(rec.id)}
+                                >
+                                  {rec.status === 'SUCCESS'
+                                    ? `Recovered by #${rec.id} (SUCCESS)`
+                                    : `Recovery #${rec.id} (${rec.status})`}
+                                </button>
+                              </div>
+                            ))}
                           </td>
                           <td>
                             {dep.duration_sec !== null && dep.duration_sec !== undefined
@@ -387,7 +449,7 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                             <div>End: {formatTimestamp(dep.finished_at)}</div>
                           </td>
                           <td>
-                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <div className="table-actions">
                               <button
                                 type="button"
                                 className="btn btn-secondary"
@@ -396,7 +458,7 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                               >
                                 {selectedDeploymentId === dep.id ? 'Viewing' : 'Logs / Details'}
                               </button>
-                              {canRollback && (
+                              {canRollback ? (
                                 <button
                                   type="button"
                                   className="btn btn-secondary"
@@ -405,7 +467,14 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
                                 >
                                   Rollback
                                 </button>
-                              )}
+                              ) : dep.status === 'SUCCESS' ? (
+                                <span
+                                  style={{ fontSize: '0.7rem', color: '#6b7280', alignSelf: 'center' }}
+                                  title="No post-migration v2 release snapshot exists for this legacy deployment."
+                                >
+                                  No Snapshot
+                                </span>
+                              ) : null}
                             </div>
                           </td>
                         </tr>
@@ -422,6 +491,8 @@ export const DeploymentsView: FC<DeploymentsViewProps> = ({
               token={token}
               deploymentId={selectedDeploymentId}
               initialDeployment={selectedInitialDep}
+              relatedRecoveries={recoveriesByTargetId[selectedDeploymentId] || []}
+              onSelectDeployment={(depId) => setSelectedDeploymentId(depId)}
               onTerminalState={() => {
                 loadHistory()
                 onDataChanged()

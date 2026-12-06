@@ -89,3 +89,4 @@ Thumbs.db
 # Independent microservice repositories
 /demo-apps/user-service/
 /demo-apps/product-service/
+/demo-apps/notification-service/

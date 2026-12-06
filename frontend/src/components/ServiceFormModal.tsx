@@ -1,7 +1,7 @@
 import { useEffect, useState, type FC, type FormEvent } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { createServiceApi, updateServiceApi } from '../api/services'
-import { EnvVarItem, Project, Service } from '../types'
+import { DatabaseMode, EnvVarItem, Project, Service } from '../types'
 
 interface ServiceFormModalProps {
   isOpen: boolean
@@ -34,9 +34,21 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
   const [targetPort, setTargetPort] = useState('80')
   const [healthPath, setHealthPath] = useState('/health')
   const [replicas, setReplicas] = useState('1')
+  const [databaseMode, setDatabaseMode] = useState<DatabaseMode>('none')
+  const [dbStorageSize, setDbStorageSize] = useState('512Mi')
   const [envVars, setEnvVars] = useState<EnvVarItem[]>([])
+  const [selectedPreset, setSelectedPreset] = useState<'user' | 'product' | 'custom'>('custom')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const isManagedDbProvisioned = Boolean(
+    isEditMode &&
+      editingService?.database_mode === 'managed_postgres' &&
+      (editingService?.db_provisioned_at ||
+        editingService?.db_status === 'READY' ||
+        editingService?.db_status === 'PROVISIONING' ||
+        editingService?.env_vars?.some((item) => item.key === 'DATABASE_URL'))
+  )
 
   useEffect(() => {
     if (!isOpen) return
@@ -54,6 +66,8 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
       setTargetPort(String(editingService.target_port))
       setHealthPath(editingService.health_path)
       setReplicas(String(editingService.replicas))
+      setDatabaseMode(editingService.database_mode || 'external')
+      setDbStorageSize(editingService.db_storage_size || '512Mi')
       setEnvVars(editingService.env_vars ? editingService.env_vars.map((e) => ({ ...e })) : [])
     } else {
       const initialProjId =
@@ -71,6 +85,8 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
       setTargetPort('80')
       setHealthPath('/health')
       setReplicas('1')
+      setDatabaseMode('none')
+      setDbStorageSize('512Mi')
       setEnvVars([])
     }
   }, [isOpen, editingService, defaultProjectId, projects])
@@ -78,6 +94,8 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
   if (!isOpen) return null
 
   const applyPreset = (preset: 'user' | 'product' | 'custom') => {
+    setSelectedPreset(preset)
+    setError(null)
     if (preset === 'user') {
       setName('user-service')
       setDescription('FastAPI authentication, registration, and profile microservice')
@@ -127,9 +145,48 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
       return
     }
 
+    const cleanName = name.trim().toLowerCase()
+    const cleanRepo = gitRepoUrl.trim()
+    const cleanBranch = gitBranch.trim()
+    const cleanDockerfile = dockerfilePath.trim()
+    const cleanHealth = healthPath.trim()
     const parsedInternal = Number(internalPort)
     const parsedTarget = Number(targetPort)
     const parsedReplicas = Number(replicas)
+
+    if (!isEditMode && !/^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/.test(cleanName)) {
+      setError('Service name must be 1–50 lowercase alphanumeric characters or hyphens, starting and ending with alphanumeric.')
+      return
+    }
+    if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\.git)?\/?$/.test(cleanRepo)) {
+      setError('Git repository URL must be a valid HTTPS GitHub repository (https://github.com/owner/repo).')
+      return
+    }
+    if (!cleanBranch || cleanBranch.includes('..') || /\s/.test(cleanBranch) || cleanBranch.startsWith('-')) {
+      setError('Git branch cannot be empty, contain spaces, contain "..", or start with "-".')
+      return
+    }
+    if (!cleanDockerfile || cleanDockerfile.includes('..') || cleanDockerfile.startsWith('/') || cleanDockerfile.includes('\\')) {
+      setError('Dockerfile path must be a relative path inside the repository (e.g. ./Dockerfile) without "..".')
+      return
+    }
+    if (!Number.isInteger(parsedInternal) || parsedInternal < 1 || parsedInternal > 65535) {
+      setError('Container port must be an integer between 1 and 65535.')
+      return
+    }
+    if (!Number.isInteger(parsedTarget) || parsedTarget < 1 || parsedTarget > 65535) {
+      setError('Service port must be an integer between 1 and 65535.')
+      return
+    }
+    if (!/^\/[A-Za-z0-9/_-]*$/.test(cleanHealth)) {
+      setError('Health endpoint must start with "/" and contain only alphanumeric, "/", "_", or "-" characters.')
+      return
+    }
+    if (!Number.isInteger(parsedReplicas) || parsedReplicas < 1 || parsedReplicas > 3) {
+      setError('Replicas must be between 1 and 3 for local kind cluster safety.')
+      return
+    }
+
     const cleanedEnv = envVars
       .filter((item) => item.key.trim().length > 0)
       .map((item) => ({
@@ -137,6 +194,16 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
         value: item.value,
         is_secret: item.is_secret,
       }))
+
+    if (
+      databaseMode === 'managed_postgres' &&
+      cleanedEnv.some((item) => item.key === 'DATABASE_URL' && item.value !== '********')
+    ) {
+      setError(
+        'DATABASE_URL is automatically provisioned and encrypted in Managed PostgreSQL mode. Remove manual DATABASE_URL or select Existing External Database.'
+      )
+      return
+    }
 
     setSubmitting(true)
     setError(null)
@@ -146,27 +213,35 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
         await updateServiceApi(token, editingService.id, {
           description: description.trim() || null,
           git_provider: gitProvider,
-          git_repo_url: gitRepoUrl.trim(),
-          git_branch: gitBranch.trim(),
-          dockerfile_path: dockerfilePath.trim(),
+          git_repo_url: cleanRepo,
+          git_branch: cleanBranch,
+          dockerfile_path: cleanDockerfile,
           internal_port: parsedInternal,
           target_port: parsedTarget,
-          health_path: healthPath.trim(),
+          health_path: cleanHealth,
           replicas: parsedReplicas,
+          ...(isManagedDbProvisioned
+            ? {}
+            : {
+                database_mode: databaseMode,
+                ...(databaseMode === 'managed_postgres' ? { db_storage_size: dbStorageSize } : {}),
+              }),
           env_vars: cleanedEnv,
         })
       } else {
         await createServiceApi(token, projectId, {
-          name: name.trim().toLowerCase(),
+          name: cleanName,
           description: description.trim() || null,
           git_provider: gitProvider,
-          git_repo_url: gitRepoUrl.trim(),
-          git_branch: gitBranch.trim(),
-          dockerfile_path: dockerfilePath.trim(),
+          git_repo_url: cleanRepo,
+          git_branch: cleanBranch,
+          dockerfile_path: cleanDockerfile,
           internal_port: parsedInternal,
           target_port: parsedTarget,
-          health_path: healthPath.trim(),
+          health_path: cleanHealth,
           replicas: parsedReplicas,
+          database_mode: databaseMode,
+          ...(databaseMode === 'managed_postgres' ? { db_storage_size: dbStorageSize } : {}),
           env_vars: cleanedEnv,
         })
       }
@@ -206,37 +281,43 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
         </div>
 
         {!isEditMode && (
-          <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.75rem', color: '#9ca3af', alignSelf: 'center' }}>Presets:</span>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
-              onClick={() => applyPreset('user')}
-            >
-              User Service
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
-              onClick={() => applyPreset('product')}
-            >
-              Product Service
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
-              onClick={() => applyPreset('custom')}
-            >
-              Custom
-            </button>
+          <div style={{ marginBottom: '1rem' }}>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.75rem', color: '#9ca3af', alignSelf: 'center' }}>Presets:</span>
+              <button
+                type="button"
+                className={selectedPreset === 'user' ? 'btn btn-primary' : 'btn btn-secondary'}
+                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+                onClick={() => applyPreset('user')}
+              >
+                User Service
+              </button>
+              <button
+                type="button"
+                className={selectedPreset === 'product' ? 'btn btn-primary' : 'btn btn-secondary'}
+                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+                onClick={() => applyPreset('product')}
+              >
+                Product Service
+              </button>
+              <button
+                type="button"
+                className={selectedPreset === 'custom' ? 'btn btn-primary' : 'btn btn-secondary'}
+                style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
+                onClick={() => applyPreset('custom')}
+              >
+                Custom
+              </button>
+            </div>
+            <p style={{ fontSize: '0.72rem', color: '#9ca3af', marginTop: '0.4rem' }}>
+              Register any independent trusted GitHub repository exposing a Dockerfile and HTTP health check endpoint, then use one-click Deploy on the Services page.
+            </p>
           </div>
         )}
 
         {error && (
           <div
+            role="alert"
             style={{
               padding: '0.625rem 0.875rem',
               backgroundColor: 'rgba(239, 68, 68, 0.15)',
@@ -251,7 +332,7 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.875rem' }}>
             <div className="form-group">
               <label className="form-label" htmlFor="svc-project">
@@ -438,6 +519,94 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
             </div>
           </div>
 
+          {/* Database Provisioning Section */}
+          <div
+            className="form-group"
+            style={{
+              padding: '0.85rem',
+              borderRadius: '6px',
+              backgroundColor: 'rgba(17, 24, 39, 0.65)',
+              border: '1px solid #374151',
+              marginBottom: '1rem',
+            }}
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: databaseMode === 'managed_postgres' ? '2fr 1fr' : '1fr', gap: '0.75rem' }}>
+              <div>
+                <label className="form-label" htmlFor="svc-db-mode">
+                  PostgreSQL Database Mode
+                </label>
+                <select
+                  id="svc-db-mode"
+                  className="form-input"
+                  value={databaseMode}
+                  disabled={submitting || isManagedDbProvisioned}
+                  onChange={(e) => setDatabaseMode(e.target.value as DatabaseMode)}
+                >
+                  <option value="none">No database required</option>
+                  <option value="external">Existing external database</option>
+                  <option value="managed_postgres">Automatically provision dedicated PostgreSQL</option>
+                </select>
+              </div>
+
+              {databaseMode === 'managed_postgres' && (
+                <div>
+                  <label className="form-label" htmlFor="svc-db-storage">
+                    PVC Storage Size
+                  </label>
+                  <select
+                    id="svc-db-storage"
+                    className="form-input"
+                    value={dbStorageSize}
+                    disabled={submitting || isManagedDbProvisioned}
+                    onChange={(e) => setDbStorageSize(e.target.value)}
+                  >
+                    <option value="256Mi">256Mi</option>
+                    <option value="512Mi">512Mi (Default)</option>
+                    <option value="1Gi">1Gi</option>
+                    <option value="2Gi">2Gi</option>
+                  </select>
+                </div>
+              )}
+            </div>
+
+            {databaseMode === 'managed_postgres' && (
+              <div style={{ fontSize: '0.74rem', color: '#9ca3af', marginTop: '0.5rem', lineHeight: 1.45 }}>
+                {isManagedDbProvisioned ? (
+                  <>
+                    Dedicated PostgreSQL (<code>{editingService?.db_name || 'managed'}</code>, status{' '}
+                    <strong>{editingService?.db_status || 'READY'}</strong>) is provisioned; mode and PVC storage are locked to preserve data.
+                  </>
+                ) : (
+                  <>
+                    KubeDeploy will automatically provision a dedicated <code>postgres:16-alpine</code> Deployment, ClusterIP Service, PVC, and encrypted <code>DATABASE_URL</code> secret during deployment. Do not add a manual <code>DATABASE_URL</code> variable below.
+                  </>
+                )}
+              </div>
+            )}
+
+            {databaseMode === 'external' && (
+              <div style={{ fontSize: '0.74rem', color: '#9ca3af', marginTop: '0.5rem' }}>
+                Supply connection credentials (such as a secret <code>DATABASE_URL</code>) in Environment Variables below.
+              </div>
+            )}
+
+            {isEditMode && editingService?.db_last_error && (
+              <div
+                style={{
+                  marginTop: '0.5rem',
+                  padding: '0.45rem 0.6rem',
+                  borderRadius: '4px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  color: '#fca5a5',
+                  fontSize: '0.74rem',
+                }}
+              >
+                Last DB provisioning error: {editingService.db_last_error}
+              </div>
+            )}
+          </div>
+
           {/* Environment Variables Section */}
           <div className="form-group">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
@@ -461,7 +630,9 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {envVars.map((env, idx) => (
+                {envVars.map((env, idx) => {
+                  const isLockedManagedDbUrl = isManagedDbProvisioned && env.key === 'DATABASE_URL'
+                  return (
                   <div
                     key={idx}
                     style={{
@@ -476,7 +647,7 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
                       className="form-input"
                       placeholder="KEY_NAME"
                       value={env.key}
-                      disabled={submitting}
+                      disabled={submitting || isLockedManagedDbUrl}
                       onChange={(e) => updateEnvRow(idx, { key: e.target.value })}
                     />
                     <input
@@ -484,7 +655,7 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
                       className="form-input"
                       placeholder={env.is_secret ? 'Secret value (******** preserves existing)' : 'Value'}
                       value={env.value}
-                      disabled={submitting}
+                      disabled={submitting || isLockedManagedDbUrl}
                       onChange={(e) => updateEnvRow(idx, { value: e.target.value })}
                     />
                     <label
@@ -494,13 +665,13 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
                         gap: '0.3rem',
                         fontSize: '0.75rem',
                         color: '#9ca3af',
-                        cursor: 'pointer',
+                        cursor: isLockedManagedDbUrl ? 'not-allowed' : 'pointer',
                       }}
                     >
                       <input
                         type="checkbox"
                         checked={env.is_secret}
-                        disabled={submitting}
+                        disabled={submitting || isLockedManagedDbUrl}
                         onChange={(e) => updateEnvRow(idx, { is_secret: e.target.checked })}
                       />
                       Secret
@@ -510,13 +681,18 @@ export const ServiceFormModal: FC<ServiceFormModalProps> = ({
                       className="btn btn-danger"
                       style={{ padding: '0.35rem 0.55rem', fontSize: '0.75rem' }}
                       onClick={() => removeEnvRow(idx)}
-                      disabled={submitting}
-                      title="Remove variable"
+                      disabled={submitting || isLockedManagedDbUrl}
+                      title={
+                        isLockedManagedDbUrl
+                          ? 'Managed DATABASE_URL is protected'
+                          : 'Remove variable'
+                      }
                     >
                       ✕
                     </button>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>

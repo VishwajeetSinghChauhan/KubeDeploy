@@ -475,3 +475,167 @@ def test_incomplete_snapshot_detection_and_retention_safeguard(tmp_path: Path):
     assert ret["pruned"] == []
     assert ret["incomplete"] == ["20261204-085500"]
     assert complete_snap.is_dir()
+
+
+def test_generic_k8s_database_discovery_includes_new_managed_dbs_and_deduplicates(tmp_path: Path):
+    fake_deployments = {
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [
+            {
+                "metadata": {
+                    "name": "user-service-db",
+                    "namespace": "proj-ecommerce-demo",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+            {
+                "metadata": {
+                    "name": "product-service-db",
+                    "namespace": "proj-ecommerce-demo",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+            {
+                "metadata": {
+                    "name": "alerts-worker-db",
+                    "namespace": "proj-ecommerce-demo",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+            {
+                "metadata": {
+                    "name": "orders-db",
+                    "namespace": "proj-orders",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+            {
+                "metadata": {
+                    "name": "alerts-db",
+                    "namespace": "proj-alpha",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+            {
+                "metadata": {
+                    "name": "alerts-db",
+                    "namespace": "proj-beta",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+            {
+                "metadata": {
+                    "name": "ignored-other-ns-db",
+                    "namespace": "kube-system",
+                    "labels": {
+                        "app.kubernetes.io/component": "database",
+                        "app.kubernetes.io/managed-by": "kubedeploy",
+                    },
+                }
+            },
+        ],
+    }
+
+    def fake_runner(cmd, capture_output=True, check=False):
+        if cmd[:3] == ["kubectl", "get", "deployments"]:
+            return _cp(stdout=json.dumps(fake_deployments).encode("utf-8"))
+        return _cp(stdout=b"{}")
+
+    resolved = bp.resolve_db_targets(discover_k8s=True, runner=fake_runner)
+    names = [t.name for t in resolved]
+    assert "user_service_db" in names
+    assert "product_service_db" in names
+    assert "devops_platform" in names
+    assert "proj_ecommerce_demo__alerts_worker_db" in names
+    assert "proj_orders__orders_db" in names; assert "proj_alpha__alerts_db" in names; assert "proj_beta__alerts_db" in names
+    assert "ignored_other_ns_db" not in names
+    assert len(names) == len(set(names)) == 7
+
+    # Historical 3-DB snapshot remains complete even after newer DBs exist in cluster
+    historical_snap = tmp_path / "20261204-085539"
+    for rel in bp.REQUIRED_SNAPSHOT_RELPATHS:
+        target = historical_snap / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if rel == "manifest.json":
+            target.write_text(
+                json.dumps(
+                    {
+                        "status": "SUCCESS",
+                        "sha256_verified": True,
+                        "databases": [
+                            {"database": "user_service_db", "dump_file": "user_service_db.dump", "schema_file": "user_service_db.schema.sql"},
+                            {"database": "product_service_db", "dump_file": "product_service_db.dump", "schema_file": "product_service_db.schema.sql"},
+                            {"database": "devops_platform", "dump_file": "devops_platform.dump", "schema_file": "devops_platform.schema.sql"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+        else:
+            target.write_text("ok", encoding="utf-8")
+    assert bp.is_snapshot_complete(historical_snap) is True
+
+    # Failure to dump a discovered DB must fail backup explicitly (never misleading SUCCESS)
+    fake_repo = tmp_path / "repo"
+    (fake_repo / "terraform").mkdir(parents=True)
+    backup_root = tmp_path / "KubeDeploy-Backups-Fail"
+    with pytest.raises(bp.BackupError, match="pg_dump"):
+        bp.run_backup(
+            backup_root=backup_root,
+            snapshot_name="20261206-091500",
+            repo_root=fake_repo,
+            harden_acl=False,
+            discover_runner=fake_runner,
+            dump_fn=lambda t, d: (_ for _ in ()).throw(
+                bp.BackupError(f"pg_dump failed for {t.name}")
+            )
+            if t.name == "proj_orders__orders_db"
+            else {"database": t.name, "dump_file": f"{t.name}.dump", "schema_file": f"{t.name}.schema.sql"},
+        )
+    fail_status = json.loads((backup_root / "last_backup_status.json").read_text(encoding="utf-8"))
+    assert fail_status["status"] == "FAILED"
+    assert fail_status["failed_stage"] == "database_dump"
+
+    # Missing dynamic DB dump file in manifest invalidates completeness check
+    snap = tmp_path / "20261206-090000"
+    for rel in bp.REQUIRED_SNAPSHOT_RELPATHS:
+        target = snap / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if rel == "manifest.json":
+            target.write_text(
+                json.dumps(
+                    {
+                        "status": "SUCCESS",
+                        "sha256_verified": True,
+                        "databases": [
+                            {"database": "alerts_worker_db", "dump_file": "alerts_worker_db.dump", "schema_file": "alerts_worker_db.schema.sql"}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+        else:
+            target.write_text("ok", encoding="utf-8")
+    assert bp.is_snapshot_complete(snap) is False
+    (snap / "db" / "alerts_worker_db.dump").write_text("ok", encoding="utf-8")
+    (snap / "db" / "alerts_worker_db.schema.sql").write_text("ok", encoding="utf-8")
+    assert bp.is_snapshot_complete(snap) is True

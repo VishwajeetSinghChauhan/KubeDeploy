@@ -1,4 +1,4 @@
-import { EnvVarItem, Service } from '../types'
+import { DatabaseMode, EnvVarItem, Service } from '../types'
 
 export interface CreateServicePayload {
   name: string
@@ -11,6 +11,8 @@ export interface CreateServicePayload {
   target_port: number
   health_path: string
   replicas: number
+  database_mode?: DatabaseMode
+  db_storage_size?: string
   env_vars: EnvVarItem[]
 }
 
@@ -24,6 +26,8 @@ export interface UpdateServicePayload {
   target_port?: number
   health_path?: string
   replicas?: number
+  database_mode?: DatabaseMode
+  db_storage_size?: string
   env_vars?: EnvVarItem[]
 }
 

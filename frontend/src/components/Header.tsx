@@ -77,7 +77,12 @@ export const Header: FC<HeaderProps> = ({
           {backendHealthy === null ? (
             <span className="badge badge-info">Probing...</span>
           ) : backendHealthy ? (
-            <span className="badge badge-healthy">Online (127.0.0.1:8000)</span>
+            <span
+              className="badge badge-healthy"
+              title={`Connected to backend control plane via ${typeof window !== 'undefined' ? window.location.origin : '/api'}`}
+            >
+              Online
+            </span>
           ) : (
             <span className="badge badge-danger">Unreachable</span>
           )}

@@ -4,22 +4,25 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.api.projects import get_project_with_access
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_trusted_deploy_user
 from app.core.encryption import (
     EncryptionConfigError,
+    MASK_SENTINEL,
     SecretPlaceholderError,
     prepare_env_vars_for_storage,
 )
-from app.core.git_providers import validate_git_repository
+from app.core.git_providers import enforce_approved_git_repository, validate_git_repository
 from app.database import get_db
 from app.models.deployment import ACTIVE_DEPLOYMENT_STATUSES, Deployment
 from app.models.project import Project
-from app.models.service import Service
+from app.models.service import DatabaseMode, Service
 from app.models.user import User, UserRole
 from app.schemas.service import (
     ServiceCreate,
     ServiceResponse,
     ServiceUpdate,
+    derive_postgres_db_name,
+    resolve_deployed_commit_sha_map,
     service_to_response,
 )
 
@@ -58,9 +61,17 @@ def create_service(
     project_id: int,
     payload: ServiceCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> ServiceResponse:
     """Registers a microservice contract inside the specified project."""
+    try:
+        enforce_approved_git_repository(payload.git_provider, payload.git_repo_url)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
+
     project = get_project_with_access(db, project_id, current_user)
 
     duplicate = (
@@ -90,6 +101,17 @@ def create_service(
             detail=str(exc),
         ) from exc
 
+    resolved_db_mode = (payload.database_mode or DatabaseMode.NONE).value
+    if resolved_db_mode == DatabaseMode.MANAGED_POSTGRES.value:
+        initial_db_name = derive_postgres_db_name(payload.name)
+        initial_db_status = "PENDING"
+    elif resolved_db_mode == DatabaseMode.EXTERNAL.value:
+        initial_db_name = None
+        initial_db_status = "EXTERNAL"
+    else:
+        initial_db_name = None
+        initial_db_status = "NOT_APPLICABLE"
+
     service = Service(
         project_id=project.id,
         name=payload.name,
@@ -102,6 +124,11 @@ def create_service(
         target_port=payload.target_port,
         health_path=payload.health_path,
         replicas=payload.replicas,
+        auto_rollback_enabled=payload.auto_rollback_enabled,
+        database_mode=resolved_db_mode,
+        db_storage_size=payload.db_storage_size,
+        db_name=initial_db_name,
+        db_status=initial_db_status,
         env_vars=stored_env,
     )
 
@@ -138,7 +165,11 @@ def list_project_services(
         .order_by(Service.id.desc())
         .all()
     )
-    return [service_to_response(svc) for svc in services]
+    deployed_shas = resolve_deployed_commit_sha_map(db, services)
+    return [
+        service_to_response(svc, db=db, deployed_commit_sha=deployed_shas.get(svc.id))
+        for svc in services
+    ]
 
 
 @router.get(
@@ -162,14 +193,22 @@ def list_all_services(
             .order_by(Service.id.desc())
             .all()
         )
-        return [service_to_response(svc) for svc in services]
+        deployed_shas = resolve_deployed_commit_sha_map(db, services)
+        return [
+            service_to_response(svc, db=db, deployed_commit_sha=deployed_shas.get(svc.id))
+            for svc in services
+        ]
 
     query = db.query(Service).join(Project).options(selectinload(Service.project))
     if current_user.role != UserRole.ADMIN:
         query = query.filter(Project.owner_id == current_user.id)
 
     services = query.order_by(Service.id.desc()).all()
-    return [service_to_response(svc) for svc in services]
+    deployed_shas = resolve_deployed_commit_sha_map(db, services)
+    return [
+        service_to_response(svc, db=db, deployed_commit_sha=deployed_shas.get(svc.id))
+        for svc in services
+    ]
 
 
 @router.get(
@@ -196,7 +235,7 @@ def update_service(
     service_id: int,
     payload: ServiceUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> ServiceResponse:
     """Updates microservice configuration while preserving existing encrypted secrets when masked."""
     service = _get_service_with_access(db, service_id, current_user)
@@ -211,9 +250,62 @@ def update_service(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    try:
+        enforce_approved_git_repository(normalized_provider, normalized_url)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc),
+        ) from exc
 
     service.git_provider = normalized_provider
     service.git_repo_url = normalized_url
+
+    current_db_mode = str(getattr(service, "database_mode", DatabaseMode.NONE.value) or DatabaseMode.NONE.value)
+    next_db_mode = payload.database_mode.value if payload.database_mode is not None else current_db_mode
+    is_db_provisioned = (
+        getattr(service, "db_provisioned_at", None) is not None
+        or getattr(service, "db_status", None) in ("PROVISIONING", "READY")
+        or (
+            current_db_mode == DatabaseMode.MANAGED_POSTGRES.value
+            and "DATABASE_URL" in (service.env_vars or {})
+        )
+    )
+
+    if current_db_mode == DatabaseMode.MANAGED_POSTGRES.value and next_db_mode != current_db_mode:
+        if is_db_provisioned:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Cannot change database_mode after managed PostgreSQL resources have been provisioned.",
+            )
+
+    if payload.db_storage_size is not None and payload.db_storage_size != service.db_storage_size:
+        if current_db_mode == DatabaseMode.MANAGED_POSTGRES.value and is_db_provisioned:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Managed PostgreSQL storage size cannot be modified after provisioning.",
+            )
+        service.db_storage_size = payload.db_storage_size
+
+    if next_db_mode == DatabaseMode.MANAGED_POSTGRES.value:
+        if payload.env_vars is not None:
+            for item in payload.env_vars:
+                if item.key == "DATABASE_URL" and item.value != MASK_SENTINEL:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            "DATABASE_URL is managed and encrypted automatically when database_mode is "
+                            "'managed_postgres'. Remove manual DATABASE_URL or select 'external' mode."
+                        ),
+                    )
+        elif current_db_mode != DatabaseMode.MANAGED_POSTGRES.value and "DATABASE_URL" in (service.env_vars or {}):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "Existing manual DATABASE_URL conflicts with 'managed_postgres'. "
+                    "Remove DATABASE_URL before switching to managed PostgreSQL."
+                ),
+            )
 
     if "description" in payload.model_fields_set:
         service.description = payload.description
@@ -229,13 +321,24 @@ def update_service(
         service.health_path = payload.health_path
     if payload.replicas is not None:
         service.replicas = payload.replicas
+    if payload.auto_rollback_enabled is not None:
+        service.auto_rollback_enabled = payload.auto_rollback_enabled
 
     if payload.env_vars is not None:
         try:
-            service.env_vars = prepare_env_vars_for_storage(
+            existing_env = dict(service.env_vars or {})
+            next_env = prepare_env_vars_for_storage(
                 [item.model_dump() for item in payload.env_vars],
-                existing_stored=service.env_vars,
+                existing_stored=existing_env,
             )
+            if (
+                next_db_mode == DatabaseMode.MANAGED_POSTGRES.value
+                and is_db_provisioned
+                and "DATABASE_URL" in existing_env
+                and "DATABASE_URL" not in next_env
+            ):
+                next_env["DATABASE_URL"] = existing_env["DATABASE_URL"]
+            service.env_vars = next_env
         except SecretPlaceholderError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -246,6 +349,19 @@ def update_service(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=str(exc),
             ) from exc
+
+    if payload.database_mode is not None and next_db_mode != current_db_mode:
+        service.database_mode = next_db_mode
+        service.db_last_error = None
+        if next_db_mode == DatabaseMode.MANAGED_POSTGRES.value:
+            service.db_name = service.db_name or derive_postgres_db_name(service.name)
+            service.db_status = "PENDING"
+        elif next_db_mode == DatabaseMode.EXTERNAL.value:
+            service.db_name = None
+            service.db_status = "EXTERNAL"
+        else:
+            service.db_name = None
+            service.db_status = "NOT_APPLICABLE"
 
     db.commit()
     db.refresh(service)

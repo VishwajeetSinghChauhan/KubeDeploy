@@ -47,7 +47,7 @@ data:
       "tags": ["kubedeploy", "kubernetes", "monitoring"],
       "timezone": "browser",
       "schemaVersion": 39,
-      "version": 2,
+      "version": 3,
       "refresh": "15s",
       "panels": [
         {
@@ -126,7 +126,7 @@ data:
           "id": 5,
           "type": "timeseries",
           "title": "Application CPU Usage (millicores)",
-          "description": "CPU usage for User Service and Product Service containers in proj-ecommerce-demo (excludes DB and monitoring pods).",
+          "description": "CPU usage for deployed microservice containers across proj-* namespaces (excludes PostgreSQL database and pause containers).",
           "gridPos": {"h": 8, "w": 12, "x": 0, "y": 5},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "fieldConfig": {
@@ -138,7 +138,7 @@ data:
           },
           "targets": [
             {
-              "expr": "sum by (container, pod) (rate(container_cpu_usage_seconds_total{namespace=\"proj-ecommerce-demo\", container=~\"user-service|product-service\", pod!~\".*-db-.*\"}[2m])) * 1000",
+              "expr": "sum by (container, pod) (rate(container_cpu_usage_seconds_total{namespace=\"proj-ecommerce-demo\", container!=\"\", container!=\"POD\", container!=\"postgres\", pod!~\".*-db-.*\"}[2m])) * 1000",
               "legendFormat": "{{container}} ({{pod}})",
               "refId": "A"
             }
@@ -148,19 +148,19 @@ data:
           "id": 6,
           "type": "timeseries",
           "title": "Application Memory Usage (MiB)",
-          "description": "Working set memory for User Service and Product Service containers in proj-ecommerce-demo (excludes DB and monitoring pods).",
+          "description": "Working set memory for deployed microservice containers across proj-* namespaces (excludes PostgreSQL database and pause containers).",
           "gridPos": {"h": 8, "w": 12, "x": 12, "y": 5},
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "fieldConfig": {
             "defaults": {
               "decimals": 1,
-              "unit": "decmbytes"
+              "unit": "mbytes"
             },
             "overrides": []
           },
           "targets": [
             {
-              "expr": "sum by (container, pod) (container_memory_working_set_bytes{namespace=\"proj-ecommerce-demo\", container=~\"user-service|product-service\", pod!~\".*-db-.*\"}) / 1048576",
+              "expr": "sum by (container, pod) (container_memory_working_set_bytes{namespace=\"proj-ecommerce-demo\", container!=\"\", container!=\"POD\", container!=\"postgres\", pod!~\".*-db-.*\"}) / 1048576",
               "legendFormat": "{{container}} ({{pod}})",
               "refId": "A"
             }
@@ -228,7 +228,7 @@ data:
           "fieldConfig": {
             "defaults": {
               "decimals": 1,
-              "unit": "decmbytes"
+              "unit": "mbytes"
             },
             "overrides": []
           },

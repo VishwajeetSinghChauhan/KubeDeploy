@@ -1,9 +1,23 @@
 import { useState, useEffect, type FC } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { listUsersApi } from '../api/auth'
-import { User } from '../types'
+import { ClusterHealth, User } from '../types'
 
-export const SettingsView: FC = () => {
+interface SettingsViewProps {
+  clusterHealth?: ClusterHealth | null
+  clusterName?: string
+  environment?: string
+  storagePath?: string | null
+  databaseEngine?: string
+}
+
+export const SettingsView: FC<SettingsViewProps> = ({
+  clusterHealth = null,
+  clusterName = 'devops-platform',
+  environment,
+  storagePath,
+  databaseEngine,
+}) => {
   const { user, token, isAdmin, isAuthenticated } = useAuth()
   const [usersList, setUsersList] = useState<User[]>([])
   const [loadingUsers, setLoadingUsers] = useState(false)
@@ -124,20 +138,34 @@ export const SettingsView: FC = () => {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
           <div style={{ padding: '0.875rem', backgroundColor: '#111827', borderRadius: '6px', border: '1px solid #374151' }}>
             <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>Target Kubernetes Cluster</div>
-            <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f9fafb', marginTop: '0.25rem' }}>devops-platform</div>
-            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>kind single-node local cluster</div>
+            <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f9fafb', marginTop: '0.25rem' }}>
+              {clusterHealth?.cluster_name || clusterName}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>
+              {clusterHealth?.kubernetes_version
+                ? `${clusterHealth.node_name || 'Node'} (${clusterHealth.kubernetes_version})`
+                : environment
+                  ? `Environment: ${environment}`
+                  : 'Configured Kubernetes control plane target'}
+            </div>
           </div>
 
           <div style={{ padding: '0.875rem', backgroundColor: '#111827', borderRadius: '6px', border: '1px solid #374151' }}>
-            <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>Docker Storage Path</div>
-            <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f9fafb', marginTop: '0.25rem' }}>G:\DockerData</div>
-            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>Docker Desktop WSL2 data root</div>
+            <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>Build Workspace &amp; Artifacts Path</div>
+            <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f9fafb', marginTop: '0.25rem', wordBreak: 'break-all' }}>
+              {storagePath || (isAuthenticated ? (isAdmin ? 'Configured BUILDS_DIR' : 'Admin-restricted') : 'Sign in to inspect')}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>
+              {environment ? `Runtime mode: ${environment}` : 'Backend control-plane build workspace'}
+            </div>
           </div>
 
           <div style={{ padding: '0.875rem', backgroundColor: '#111827', borderRadius: '6px', border: '1px solid #374151' }}>
             <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>Database Engine</div>
-            <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f9fafb', marginTop: '0.25rem' }}>PostgreSQL 16 (Docker)</div>
-            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>Container: devops-platform-postgres</div>
+            <div style={{ fontSize: '0.9rem', fontWeight: 600, color: '#f9fafb', marginTop: '0.25rem' }}>
+              {databaseEngine || (isAuthenticated ? 'PostgreSQL 16' : 'Sign in to inspect')}
+            </div>
+            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>Control-plane relational store</div>
           </div>
 
           <div style={{ padding: '0.875rem', backgroundColor: '#111827', borderRadius: '6px', border: '1px solid #374151' }}>

@@ -14,9 +14,12 @@ import {
 import { DeploymentMonitorPanel } from '../components/DeploymentMonitorPanel'
 import { ServiceCiCdPanel } from '../components/ServiceCiCdPanel'
 import { EmptyState } from '../components/EmptyState'
+import { CompactCodeCell } from '../components/CompactCodeCell'
 import { Deployment, Project, Service, ServicePodLogs, ServiceRuntime } from '../types'
 import {
+  deriveServiceAutomationState,
   formatTimestamp,
+  getAutoDeployModeLabel,
   getCiStatusBadge,
   getDeploymentBadgeClass,
   getTriggerBadgeClass,
@@ -55,6 +58,27 @@ function getRuntimeBadge(runtime?: ServiceRuntime | null): { cls: string; label:
   return { cls: 'badge badge-info', label: 'Not Deployed' }
 }
 
+function getDatabaseBadge(svc: Service): { cls: string; label: string } {
+  const mode = svc.database_mode || 'none'
+  const dbStatus = svc.db_status || ''
+  if (mode === 'managed_postgres') {
+    if (dbStatus === 'READY') {
+      return { cls: 'badge badge-healthy', label: `Managed DB (${svc.db_storage_size || '512Mi'})` }
+    }
+    if (dbStatus === 'FAILED') {
+      return { cls: 'badge badge-danger', label: 'Managed DB Failed' }
+    }
+    if (dbStatus === 'PROVISIONING') {
+      return { cls: 'badge badge-info', label: 'DB Provisioning' }
+    }
+    return { cls: 'badge badge-warning', label: `Managed DB (${svc.db_storage_size || '512Mi'} Pending)` }
+  }
+  if (mode === 'external') {
+    return { cls: 'badge badge-info', label: 'External DB' }
+  }
+  return { cls: 'badge', label: 'No DB' }
+}
+
 export const ServicesView: FC<ServicesViewProps> = ({
   refreshKey,
   onOpenRegisterService,
@@ -83,6 +107,17 @@ export const ServicesView: FC<ServicesViewProps> = ({
   const [selectedRollbackId, setSelectedRollbackId] = useState<string>('')
   const [confirmRollback, setConfirmRollback] = useState<boolean>(false)
   const [rollingBack, setRollingBack] = useState<boolean>(false)
+  const [copiedAccessField, setCopiedAccessField] = useState<string | null>(null)
+
+  const handleCopyAccessText = async (field: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopiedAccessField(field)
+      setTimeout(() => setCopiedAccessField(null), 2000)
+    } catch {
+      setError('Clipboard access unavailable; copy the command manually.')
+    }
+  }
 
   const [podLogs, setPodLogs] = useState<ServicePodLogs | null>(null)
   const [loadingPodLogs, setLoadingPodLogs] = useState<boolean>(false)
@@ -319,7 +354,7 @@ export const ServicesView: FC<ServicesViewProps> = ({
             Microservices Registry &amp; Runtime
           </h1>
           <p style={{ fontSize: '0.8125rem', color: '#9ca3af', marginTop: '0.2rem' }}>
-            Deploy registered GitHub services into kind, inspect live Kubernetes pods, scale replicas, restart, and roll back releases.
+            Deploy registered GitHub services into Kubernetes, inspect live pods, scale replicas, restart, and roll back releases.
           </p>
         </div>
 
@@ -445,6 +480,11 @@ export const ServicesView: FC<ServicesViewProps> = ({
                       const rt = runtimesByService[svc.id]
                       const badge = getRuntimeBadge(rt)
                       const ciBadge = getCiStatusBadge(svc.last_ci_status)
+                      const activeDepForSvc =
+                        selectedService?.id === svc.id
+                          ? serviceDeployments.find((d) => isActiveDeploymentStatus(d.status)) || null
+                          : null
+                      const autoState = deriveServiceAutomationState(svc, activeDepForSvc)
                       return (
                         <tr key={svc.id}>
                           <td>
@@ -456,6 +496,11 @@ export const ServicesView: FC<ServicesViewProps> = ({
                             )}
                             <div style={{ fontSize: '0.72rem', color: '#6b7280', marginTop: '0.15rem' }}>
                               branch <code>{svc.git_branch}</code>
+                            </div>
+                            <div style={{ marginTop: '0.25rem' }}>
+                              <span className={getDatabaseBadge(svc).cls}>
+                                {getDatabaseBadge(svc).label}
+                              </span>
                             </div>
                           </td>
                           <td>
@@ -469,12 +514,11 @@ export const ServicesView: FC<ServicesViewProps> = ({
                           <td>
                             <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                               <span className={ciBadge.cls}>{ciBadge.label}</span>
-                              <span className={svc.auto_deploy_enabled ? 'badge badge-healthy' : 'badge badge-info'}>
-                                {svc.auto_deploy_enabled ? 'Auto CD ON' : 'Manual Only'}
-                              </span>
+                              <span className={autoState.badgeClass}>{autoState.label}</span>
                             </div>
                             <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: '0.2rem' }}>
-                              CI SHA: <code>{svc.last_ci_commit_sha ? svc.last_ci_commit_sha.slice(0, 8) : '—'}</code>
+                              Mode: {getAutoDeployModeLabel(svc.auto_deploy_mode)} • CI SHA:{' '}
+                              <code>{svc.last_ci_commit_sha ? svc.last_ci_commit_sha.slice(0, 8) : '—'}</code>
                             </div>
                           </td>
                           <td>
@@ -483,8 +527,13 @@ export const ServicesView: FC<ServicesViewProps> = ({
                               {badge.label}
                             </span>
                             {rt?.running_image && (
-                              <div style={{ fontSize: '0.7rem', color: '#9ca3af', marginTop: '0.25rem', maxWidth: '220px', wordBreak: 'break-all' }}>
-                                <code>{rt.running_image}</code>
+                              <div style={{ marginTop: '0.25rem' }}>
+                                <CompactCodeCell
+                                  value={rt.running_image}
+                                  isImage={true}
+                                  maxWidth="240px"
+                                  copyLabel="running image"
+                                />
                               </div>
                             )}
                           </td>
@@ -498,7 +547,7 @@ export const ServicesView: FC<ServicesViewProps> = ({
                           </td>
                           <td>{svc.replicas}</td>
                           <td>
-                            <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <div className="table-actions">
                               <button
                                 type="button"
                                 className="btn btn-primary"
@@ -570,6 +619,7 @@ export const ServicesView: FC<ServicesViewProps> = ({
             <DeploymentMonitorPanel
               token={token}
               deploymentId={activeDeploymentId}
+              onSelectDeployment={(depId) => setActiveDeploymentId(depId)}
               onTerminalState={(dep) => {
                 refreshSelectedServiceContext(token, dep.service_id)
                 onDataChanged()
@@ -648,7 +698,154 @@ export const ServicesView: FC<ServicesViewProps> = ({
                     {selectedService.internal_port} → {selectedService.target_port} (<code>{selectedService.health_path}</code>)
                   </div>
                 </div>
+                <div style={{ padding: '0.75rem', backgroundColor: '#111827', borderRadius: '6px', border: '1px solid #374151' }}>
+                  <div style={{ fontSize: '0.72rem', color: '#9ca3af' }}>PostgreSQL Provisioning</div>
+                  <div style={{ marginTop: '0.3rem', display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className={getDatabaseBadge(selectedService).cls}>
+                      {getDatabaseBadge(selectedService).label}
+                    </span>
+                    {selectedService.db_name && (
+                      <code style={{ fontSize: '0.75rem' }}>{selectedService.db_name}</code>
+                    )}
+                  </div>
+                  {selectedService.db_last_error && (
+                    <div style={{ fontSize: '0.72rem', color: '#fca5a5', marginTop: '0.35rem', wordBreak: 'break-word' }}>
+                      {selectedService.db_last_error}
+                    </div>
+                  )}
+                </div>
               </div>
+
+              {/* Application Access (Internal Cluster Address & Localhost Port-Forward) */}
+              {(() => {
+                const accessNamespace = selectedService.project_namespace || 'default'
+                const internalAddress = `${selectedService.name}.${accessNamespace}.svc.cluster.local:${selectedService.target_port}`
+                const localPort =
+                  selectedService.target_port >= 1024 &&
+                  ![5173, 5432, 8000].includes(selectedService.target_port)
+                    ? selectedService.target_port
+                    : 8080
+                const portForwardCmd = `kubectl -n ${accessNamespace} port-forward svc/${selectedService.name} ${localPort}:${selectedService.target_port} --address 127.0.0.1`
+                const localBaseUrl = `http://127.0.0.1:${localPort}`
+                const localHealthUrl = `${localBaseUrl}${selectedService.health_path}`
+                return (
+                  <div
+                    style={{
+                      marginBottom: '1.25rem',
+                      padding: '0.9rem',
+                      backgroundColor: '#111827',
+                      borderRadius: '6px',
+                      border: '1px solid #374151',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '0.5rem',
+                        marginBottom: '0.65rem',
+                      }}
+                    >
+                      <h3 style={{ fontSize: '0.82rem', fontWeight: 700, color: '#f9fafb', textTransform: 'uppercase' }}>
+                        Application Access
+                      </h3>
+                      <span className={selectedRuntime?.deployed ? 'badge badge-healthy' : 'badge badge-info'}>
+                        {selectedRuntime?.deployed ? 'ClusterIP Service Ready' : 'Requires Deployment'}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                        gap: '0.75rem',
+                        marginBottom: '0.75rem',
+                        fontSize: '0.78rem',
+                      }}
+                    >
+                      <div>
+                        <div style={{ color: '#9ca3af', fontSize: '0.7rem' }}>Kubernetes Service &amp; Namespace</div>
+                        <div style={{ marginTop: '0.2rem', color: '#f9fafb' }}>
+                          <code>{selectedService.name}</code> in <code>{accessNamespace}</code>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: '#9ca3af', fontSize: '0.7rem' }}>Ports &amp; Health Endpoint</div>
+                        <div style={{ marginTop: '0.2rem', color: '#f9fafb' }}>
+                          Service <code>{selectedService.target_port}</code> → Container{' '}
+                          <code>{selectedService.internal_port}</code> • <code>{selectedService.health_path}</code>
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: '#9ca3af', fontSize: '0.7rem' }}>Internal Kubernetes Address</div>
+                        <div style={{ marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          <code style={{ wordBreak: 'break-all' }}>{internalAddress}</code>
+                          <button
+                            type="button"
+                            className="copy-mini-btn"
+                            onClick={() => handleCopyAccessText('internal_addr', internalAddress)}
+                          >
+                            {copiedAccessField === 'internal_addr' ? '✓' : 'Copy'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: '0.65rem 0.75rem',
+                        backgroundColor: '#0f172a',
+                        border: '1px solid #374151',
+                        borderRadius: '6px',
+                      }}
+                    >
+                      <div style={{ fontSize: '0.72rem', color: '#9ca3af', marginBottom: '0.35rem' }}>
+                        Localhost-Only Port Forward Command
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <code
+                          style={{
+                            flex: 1,
+                            minWidth: '220px',
+                            padding: '0.35rem 0.55rem',
+                            backgroundColor: '#030712',
+                            border: '1px solid #374151',
+                            borderRadius: '4px',
+                            fontSize: '0.75rem',
+                            color: '#e5e7eb',
+                            wordBreak: 'break-all',
+                          }}
+                        >
+                          {portForwardCmd}
+                        </code>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ fontSize: '0.72rem', padding: '0.3rem 0.65rem' }}
+                          onClick={() => handleCopyAccessText('port_forward', portForwardCmd)}
+                        >
+                          {copiedAccessField === 'port_forward' ? 'Copied Command!' : 'Copy Command'}
+                        </button>
+                      </div>
+                      <div style={{ fontSize: '0.73rem', color: '#d1d5db', marginTop: '0.45rem' }}>
+                        1. Run the command above in a local terminal with cluster access.{' '}
+                        2. Open <code>{localBaseUrl}</code> or probe health at <code>{localHealthUrl}</code>.
+                      </div>
+                      {selectedRuntime?.deployed && (
+                        <div style={{ fontSize: '0.72rem', color: '#9ca3af', marginTop: '0.25rem' }}>
+                          API Docs (only if Swagger/OpenAPI is enabled by the application):{' '}
+                          <code>{`${localBaseUrl}/docs`}</code>
+                        </div>
+                      )}
+                      <div style={{ fontSize: '0.7rem', color: '#fbbf24', marginTop: '0.3rem' }}>
+                        Note: {localBaseUrl} works only while the kubectl port-forward session remains active.
+                      </div>
+                    </div>
+                  </div>
+                )
+              })()}
 
               {/* Runtime Controls: Scale, Restart, Rollback */}
               <div
@@ -703,11 +900,11 @@ export const ServicesView: FC<ServicesViewProps> = ({
 
                 <div>
                   <div style={{ fontSize: '0.75rem', fontWeight: 600, color: '#9ca3af', marginBottom: '0.4rem' }}>
-                    Explicit Rollback (Prior Successful Deployments Only)
+                    Explicit Rollback (Verified Release Snapshots Only)
                   </div>
                   {rollbackTargets.length === 0 ? (
                     <div style={{ fontSize: '0.78rem', color: '#6b7280' }}>
-                      No verified successful deployment available for rollback.
+                      No verified release snapshot available for rollback yet.
                     </div>
                   ) : (
                     <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -772,6 +969,7 @@ export const ServicesView: FC<ServicesViewProps> = ({
                   token={token}
                   service={selectedService}
                   hasActiveDeployment={selectedHasActiveDeployment}
+                  activeDeployment={serviceDeployments.find((d) => isActiveDeploymentStatus(d.status)) || null}
                   onDeploymentQueued={(depId) => {
                     setActiveDeploymentId(depId)
                     refreshSelectedServiceContext(token, selectedService.id)
@@ -821,8 +1019,13 @@ export const ServicesView: FC<ServicesViewProps> = ({
                             )}
                           </td>
                           <td>{pod.restart_count}</td>
-                          <td style={{ maxWidth: '240px', wordBreak: 'break-all' }}>
-                            <code>{pod.image || selectedRuntime.running_image || '—'}</code>
+                          <td>
+                            <CompactCodeCell
+                              value={pod.image || selectedRuntime.running_image}
+                              isImage={true}
+                              maxWidth="240px"
+                              copyLabel="pod image"
+                            />
                           </td>
                           <td style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
                             <div>{pod.node_name || '—'}</div>
@@ -912,6 +1115,11 @@ export const ServicesView: FC<ServicesViewProps> = ({
                             <td>#{dep.id}</td>
                             <td>
                               <span className={getTriggerBadgeClass(dep.trigger_type)}>{dep.trigger_type}</span>
+                              {dep.rollback_of_deployment_id && (
+                                <div style={{ fontSize: '0.68rem', color: '#9ca3af', marginTop: '0.15rem' }}>
+                                  Recovery for #{dep.rollback_of_deployment_id}
+                                </div>
+                              )}
                             </td>
                             <td>
                               <span className={getDeploymentBadgeClass(dep.status)}>
@@ -920,8 +1128,13 @@ export const ServicesView: FC<ServicesViewProps> = ({
                               </span>
                             </td>
                             <td><code>{dep.commit_sha ? dep.commit_sha.slice(0, 8) : '—'}</code></td>
-                            <td style={{ maxWidth: '220px', wordBreak: 'break-all' }}>
-                              <code>{dep.image_tag || '—'}</code>
+                            <td>
+                              <CompactCodeCell
+                                value={dep.image_tag}
+                                isImage={true}
+                                maxWidth="240px"
+                                copyLabel="image tag"
+                              />
                             </td>
                             <td style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
                               {formatTimestamp(dep.started_at)}

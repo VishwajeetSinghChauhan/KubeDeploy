@@ -2,6 +2,7 @@ import enum
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional
 from sqlalchemy import DateTime, ForeignKey, Identity, Index, Integer, String, Text, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
@@ -47,7 +48,9 @@ TERMINAL_DEPLOYMENT_STATUSES: frozenset[str] = frozenset(
 class DeploymentTrigger(str, enum.Enum):
     MANUAL = "MANUAL"
     ROLLBACK = "ROLLBACK"
+    AUTO_ROLLBACK = "AUTO_ROLLBACK"
     WEBHOOK = "WEBHOOK"
+    CI_POLL = "CI_POLL"
 
 
 class Deployment(Base):
@@ -55,6 +58,7 @@ class Deployment(Base):
     __table_args__ = (
         Index("ix_deployments_service_created", "service_id", "created_at"),
         Index("ix_deployments_status", "status"),
+        Index("ix_deployments_rollback_of_deployment_id", "rollback_of_deployment_id"),
     )
 
     id: Mapped[int] = mapped_column(
@@ -87,6 +91,16 @@ class Deployment(Base):
     current_stage: Mapped[str] = mapped_column(String(32), nullable=False)
     log_file_path: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     error_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    rollback_of_deployment_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey(
+            "deployments.id",
+            name="fk_deployments_rollback_of_deployment_id_deployments",
+            ondelete="SET NULL",
+        ),
+        nullable=True,
+    )
+    workload_snapshot: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

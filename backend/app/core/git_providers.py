@@ -1,6 +1,8 @@
 import re
 from collections.abc import Callable
 
+from app.config import settings
+
 # MVP allows trusted GitHub HTTPS repositories only.
 # Future providers (e.g., gitlab, bitbucket) can register validators in GIT_PROVIDER_VALIDATORS.
 GITHUB_HTTPS_PATTERN = re.compile(
@@ -41,6 +43,38 @@ def canonicalize_github_repo_key(repo_url: str) -> str:
     """Returns canonical lowercase 'owner/repo' key for strict GitHub repository identity matching."""
     owner, repo = extract_github_owner_repo(repo_url)
     return f"{owner.lower()}/{repo.lower()}"
+
+
+def get_allowed_github_repo_keys() -> set[str]:
+    """Parses ALLOWED_GIT_REPOSITORIES into canonical lowercase 'owner/repo' identifiers."""
+    allowed: set[str] = set()
+    for raw in (settings.ALLOWED_GIT_REPOSITORIES or "").split(","):
+        cleaned = raw.strip()
+        if not cleaned:
+            continue
+        if cleaned.startswith("https://github.com/"):
+            allowed.add(canonicalize_github_repo_key(cleaned))
+        else:
+            allowed.add(cleaned.removesuffix(".git").lower())
+    return allowed
+
+
+def enforce_approved_git_repository(provider: str, repo_url: str) -> tuple[str, str]:
+    """Validates repository URL and enforces configured/production repository allowlist."""
+    normalized_provider, normalized_url = validate_git_repository(provider, repo_url)
+    repo_key = canonicalize_github_repo_key(normalized_url)
+    allowed_keys = get_allowed_github_repo_keys()
+
+    if allowed_keys:
+        if repo_key not in allowed_keys:
+            raise ValueError(
+                f"Repository '{repo_key}' is not on the approved ALLOWED_GIT_REPOSITORIES allowlist."
+            )
+    elif settings.is_production:
+        raise ValueError(
+            "Repository deployments in production require an explicit ALLOWED_GIT_REPOSITORIES allowlist."
+        )
+    return normalized_provider, normalized_url
 
 
 GIT_PROVIDER_VALIDATORS: dict[str, Callable[[str], str]] = {

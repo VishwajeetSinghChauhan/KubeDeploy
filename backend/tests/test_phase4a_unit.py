@@ -27,7 +27,13 @@ def test_deployment_status_partitions_and_triggers():
     all_statuses = {s.value for s in DeploymentStatus}
     assert ACTIVE_DEPLOYMENT_STATUSES.isdisjoint(TERMINAL_DEPLOYMENT_STATUSES)
     assert ACTIVE_DEPLOYMENT_STATUSES | TERMINAL_DEPLOYMENT_STATUSES == all_statuses
-    assert {t.value for t in DeploymentTrigger} == {"MANUAL", "ROLLBACK", "WEBHOOK"}
+    assert {t.value for t in DeploymentTrigger} == {
+        "MANUAL",
+        "ROLLBACK",
+        "AUTO_ROLLBACK",
+        "WEBHOOK",
+        "CI_POLL",
+    }
 
 
 def test_deployment_schemas_validation():

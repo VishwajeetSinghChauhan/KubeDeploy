@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import {
   computeStageStepStates,
+  deriveServiceAutomationState,
+  formatCompactImageRef,
   formatCpuMillicores,
   formatErrorRatePct,
   formatLatencyMs,
@@ -51,12 +53,13 @@ test('stage progression marks failed stage and preserves prior completed steps',
   assert.ok(successAll.every((s) => s.state === 'done'))
 })
 
-test('rollback filter allows only verified SUCCESS deployments with non-empty image tags', () => {
+test('rollback filter allows only verified SUCCESS deployments with non-empty image tags and verified snapshots', () => {
   const sample = [
-    { id: 1, service_id: 5, status: 'HEALTH_CHECK_FAILED', image_tag: 'img:1', current_stage: 'VERIFYING', trigger_type: 'MANUAL', started_at: '2026-12-02T00:00:00Z', created_at: '2026-12-02T00:00:00Z' },
-    { id: 2, service_id: 5, status: 'SUCCESS', image_tag: 'img:2', current_stage: 'SUCCESS', trigger_type: 'MANUAL', started_at: '2026-12-02T00:05:00Z', created_at: '2026-12-02T00:05:00Z' },
-    { id: 3, service_id: 5, status: 'DEPLOY_FAILED', image_tag: 'img:3', current_stage: 'DEPLOYING', trigger_type: 'MANUAL', started_at: '2026-12-02T00:10:00Z', created_at: '2026-12-02T00:10:00Z' },
-    { id: 4, service_id: 5, status: 'SUCCESS', image_tag: null, current_stage: 'SUCCESS', trigger_type: 'MANUAL', started_at: '2026-12-02T00:15:00Z', created_at: '2026-12-02T00:15:00Z' },
+    { id: 1, service_id: 5, status: 'HEALTH_CHECK_FAILED', image_tag: 'img:1', current_stage: 'VERIFYING', trigger_type: 'MANUAL', has_rollback_snapshot: true, started_at: '2026-12-02T00:00:00Z', created_at: '2026-12-02T00:00:00Z' },
+    { id: 2, service_id: 5, status: 'SUCCESS', image_tag: 'img:2', current_stage: 'SUCCESS', trigger_type: 'MANUAL', has_rollback_snapshot: true, started_at: '2026-12-02T00:05:00Z', created_at: '2026-12-02T00:05:00Z' },
+    { id: 3, service_id: 5, status: 'DEPLOY_FAILED', image_tag: 'img:3', current_stage: 'DEPLOYING', trigger_type: 'MANUAL', has_rollback_snapshot: true, started_at: '2026-12-02T00:10:00Z', created_at: '2026-12-02T00:10:00Z' },
+    { id: 4, service_id: 5, status: 'SUCCESS', image_tag: null, current_stage: 'SUCCESS', trigger_type: 'MANUAL', has_rollback_snapshot: true, started_at: '2026-12-02T00:15:00Z', created_at: '2026-12-02T00:15:00Z' },
+    { id: 5, service_id: 5, status: 'SUCCESS', image_tag: 'img:5', current_stage: 'SUCCESS', trigger_type: 'MANUAL', has_rollback_snapshot: false, started_at: '2026-12-02T00:20:00Z', created_at: '2026-12-02T00:20:00Z' },
   ]
   const valid = getValidRollbackTargets(sample)
   assert.deepEqual(valid.map((d) => d.id), [2])
@@ -154,4 +157,51 @@ test('monitoring telemetry formatters and alert badges handle missing and active
   )
   assert.equal(monView.includes('Day 7'), false)
   assert.equal(monView.includes('getMonitoringOverviewApi'), true)
+})
+
+test('automation status handles SKIPPED_DEPLOYED cleanly without equating CI pass to live deployment', () => {
+  const sha = '8cb77a6d65be45329da23b934c3b9ede8b7ce683'
+  const basePolling = {
+    auto_deploy_enabled: true,
+    auto_deploy_mode: 'ci_polling' as const,
+    last_ci_status: 'PASSED',
+    last_ci_commit_sha: sha,
+    last_ci_checked_at: '2026-12-06T12:00:59Z',
+    latest_remote_commit_sha: sha,
+    last_poll_at: '2026-12-06T12:04:42Z',
+    last_poll_status: 'SKIPPED_DEPLOYED',
+    last_poll_error: null,
+    last_failed_commit_sha: null,
+  }
+
+  // With authoritative deployed_commit_sha -> Up to Date
+  assert.equal(
+    deriveServiceAutomationState({ ...basePolling, deployed_commit_sha: sha }).label,
+    'Up to Date'
+  )
+
+  // Missing deployed_commit_sha must NEVER report Up to Date even if CI passed and SKIPPED_DEPLOYED was set
+  assert.equal(
+    deriveServiceAutomationState({ ...basePolling, deployed_commit_sha: null }).label,
+    'Waiting for first check'
+  )
+
+  assert.equal(
+    deriveServiceAutomationState({ ...basePolling, deployed_commit_sha: sha, last_poll_status: 'BLOCKED_ACTIVE' }).label,
+    'Deployment Running'
+  )
+  assert.equal(
+    deriveServiceAutomationState({ ...basePolling, deployed_commit_sha: sha, last_poll_status: 'RATE_LIMITED' }).label,
+    'Rate Limited'
+  )
+  assert.equal(
+    deriveServiceAutomationState({ ...basePolling, deployed_commit_sha: sha, last_poll_status: 'ERROR' }).label,
+    'Network Error'
+  )
+
+  assert.equal(
+    formatCompactImageRef('devops-local/ecommerce-demo-notification-service:8cb77a6d-d14'),
+    'ecommerce-demo-notification-service:8cb77a6d-d14'
+  )
+  assert.equal(formatCompactImageRef(null), '—')
 })

@@ -63,6 +63,29 @@ export async function getMeApi(token: string): Promise<User> {
   return res.json()
 }
 
+export interface SystemInfoResponse {
+  cluster_name: string
+  environment: string
+  database_engine: string
+  storage_path?: string | null
+  public_registration_enabled?: boolean
+  restricted_hosting_active?: boolean
+}
+
+export async function getSystemInfoApi(token: string): Promise<SystemInfoResponse> {
+  const res = await fetch('/api/v1/system/info', {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  })
+
+  if (!res.ok) {
+    throw new Error(`Failed to fetch system metadata: HTTP ${res.status}`)
+  }
+
+  return res.json()
+}
+
 export async function listUsersApi(token: string): Promise<User[]> {
   const res = await fetch(`${API_BASE}/users`, {
     headers: {

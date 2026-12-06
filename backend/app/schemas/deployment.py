@@ -36,6 +36,8 @@ class DeploymentResponse(BaseModel):
     current_stage: str
     log_file_path: Optional[str] = None
     error_summary: Optional[str] = None
+    rollback_of_deployment_id: Optional[int] = None
+    has_rollback_snapshot: bool = False
     started_at: datetime
     finished_at: Optional[datetime] = None
     duration_sec: Optional[int] = None

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
+from app.config import settings
 from app.database import get_db
 from app.models.user import User, UserRole
 from app.schemas.auth import (
@@ -29,14 +30,13 @@ def register_user(
     payload: UserRegisterRequest,
     db: Session = Depends(get_db)
 ) -> User:
-    """Public account registration endpoint.
-    
-    Security Invariants:
-    - Extra fields (such as 'role') are strictly rejected by the Pydantic schema (HTTP 422).
-    - The role is explicitly hardcoded to 'developer' by the controller.
-    - Duplicate username or email results in an HTTP 409 Conflict.
-    - Password is encrypted using Argon2id before persistence.
-    """
+    """Public account registration endpoint (disabled when ALLOW_PUBLIC_REGISTRATION is false or in production)."""
+    if not settings.is_public_registration_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Public user registration is disabled in restricted hosting mode. Contact an administrator.",
+        )
+
     # Duplicate username check
     if db.query(User).filter(User.username == payload.username).first():
         raise HTTPException(

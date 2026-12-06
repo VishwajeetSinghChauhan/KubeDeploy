@@ -5,7 +5,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.config import settings
 from app.models.project import Project
-from app.schemas.service import ServiceResponse, service_to_response
+from sqlalchemy.orm import object_session
+from app.schemas.service import (
+    ServiceResponse,
+    resolve_deployed_commit_sha_map,
+    service_to_response,
+)
 
 # Strictly enforces 3-48 characters: lowercase alphanumeric start/end, hyphens allowed internally.
 PROJECT_NAME_REGEX = re.compile(r"^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
@@ -103,6 +108,8 @@ def project_to_response(project: Project) -> ProjectResponse:
 
 def project_to_detail_response(project: Project) -> ProjectDetailResponse:
     sorted_services = sorted(project.services, key=lambda svc: svc.id)
+    session = object_session(project)
+    deployed_shas = resolve_deployed_commit_sha_map(session, sorted_services)
     return ProjectDetailResponse(
         id=project.id,
         owner_id=project.owner_id,
@@ -113,5 +120,10 @@ def project_to_detail_response(project: Project) -> ProjectDetailResponse:
         service_count=len(sorted_services),
         created_at=project.created_at,
         updated_at=project.updated_at,
-        services=[service_to_response(svc) for svc in sorted_services],
+        services=[
+            service_to_response(
+                svc, db=session, deployed_commit_sha=deployed_shas.get(svc.id)
+            )
+            for svc in sorted_services
+        ],
     )

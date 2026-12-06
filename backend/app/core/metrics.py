@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
 import time
 from typing import Optional
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response, status
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     Counter,
@@ -112,5 +113,29 @@ def register_metrics(app: FastAPI) -> None:
                 ).observe(elapsed)
 
     @app.get("/metrics", include_in_schema=False)
-    def metrics_endpoint() -> Response:
+    def metrics_endpoint(request: Request) -> Response:
+        metrics_token = (settings.METRICS_AUTH_TOKEN or "").strip()
+        if metrics_token:
+            auth_header = (request.headers.get("authorization") or "").strip()
+            expected = f"Bearer {metrics_token}"
+            if not hmac.compare_digest(auth_header, expected):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Unauthorized access to metrics endpoint.",
+                )
+        else:
+            has_proxy_headers = bool(
+                request.headers.get("x-forwarded-for")
+                or request.headers.get("forwarded")
+                or request.headers.get("x-real-ip")
+            )
+            client_host = request.client.host if request.client else ""
+            if has_proxy_headers or (
+                settings.is_production
+                and client_host not in {"127.0.0.1", "::1", "localhost"}
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Metrics endpoint is restricted to authorized local scraping.",
+                )
         return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)

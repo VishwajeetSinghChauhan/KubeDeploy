@@ -4,22 +4,20 @@ metadata:
   name: {{ service_name }}
   namespace: {{ namespace }}
   labels:
-    app.kubernetes.io/managed-by: kubedeploy
-    app.kubernetes.io/name: {{ service_name | tojson }}
-    app.kubernetes.io/part-of: {{ project_name | tojson }}
-    kubedeploy.io/project-id: {{ project_id | string | tojson }}
-    kubedeploy.io/service-id: {{ service_id | string | tojson }}
+{% for k, v in labels.items() | sort %}
+    {{ k }}: {{ v | tojson }}
+{% endfor %}
   annotations:
-    prometheus.io/scrape: "true"
-    prometheus.io/path: "/metrics"
-    prometheus.io/port: {{ internal_port | string | tojson }}
+{% for k, v in service_annotations.items() | sort %}
+    {{ k }}: {{ v | tojson }}
+{% endfor %}
 spec:
-  type: ClusterIP
+  type: {{ service_type | tojson }}
   selector:
     app.kubernetes.io/name: {{ service_name | tojson }}
     kubedeploy.io/service-id: {{ service_id | string | tojson }}
   ports:
     - name: http
-      protocol: TCP
+      protocol: {{ service_protocol | tojson }}
       port: {{ target_port }}
       targetPort: {{ internal_port }}

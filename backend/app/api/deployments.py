@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.api.projects import get_project_with_access
 from app.api.services import _get_service_with_access
 from app.config import settings
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_trusted_deploy_user
 from app.core.encryption import EncryptionConfigError, SecretDecryptionError
 from app.database import get_db
 from app.models.deployment import Deployment, DeploymentStatus
@@ -28,7 +28,7 @@ from app.schemas.deployment import (
     ServiceRuntimeResponse,
 )
 from app.schemas.service import ServiceResponse, service_to_response
-from app.services import k8s_service
+from app.services import deploy_pipeline, k8s_service
 from app.services.deploy_pipeline import (
     DeploymentConfigError,
     DeploymentNotFoundError,
@@ -50,6 +50,39 @@ from app.services.k8s_service import (
 router = APIRouter(tags=["Deployments"])
 
 
+def _has_valid_rollback_snapshot(dep: Deployment) -> bool:
+    return bool(
+        dep.status == DeploymentStatus.SUCCESS.value
+        and dep.image_tag
+        and deploy_pipeline._is_valid_workload_snapshot(
+            dep.workload_snapshot, expected_image=dep.image_tag
+        )
+    )
+
+
+def _deployment_to_response(dep: Deployment) -> DeploymentResponse:
+    return DeploymentResponse(
+        id=dep.id,
+        service_id=dep.service_id,
+        triggered_by_user_id=dep.triggered_by_user_id,
+        commit_sha=dep.commit_sha,
+        commit_message=dep.commit_message,
+        image_tag=dep.image_tag,
+        previous_image_tag=dep.previous_image_tag,
+        trigger_type=dep.trigger_type,
+        status=dep.status,
+        current_stage=dep.current_stage,
+        log_file_path=dep.log_file_path,
+        error_summary=dep.error_summary,
+        rollback_of_deployment_id=dep.rollback_of_deployment_id,
+        has_rollback_snapshot=_has_valid_rollback_snapshot(dep),
+        started_at=dep.started_at,
+        finished_at=dep.finished_at,
+        duration_sec=dep.duration_sec,
+        created_at=dep.created_at,
+    )
+
+
 def _deployment_to_detail(dep: Deployment) -> DeploymentDetailResponse:
     svc = dep.service
     proj = svc.project if svc else None
@@ -66,6 +99,8 @@ def _deployment_to_detail(dep: Deployment) -> DeploymentDetailResponse:
         current_stage=dep.current_stage,
         log_file_path=dep.log_file_path,
         error_summary=dep.error_summary,
+        rollback_of_deployment_id=dep.rollback_of_deployment_id,
+        has_rollback_snapshot=_has_valid_rollback_snapshot(dep),
         started_at=dep.started_at,
         finished_at=dep.finished_at,
         duration_sec=dep.duration_sec,
@@ -146,7 +181,7 @@ def trigger_service_deployment(
     service_id: int,
     _payload: Optional[DeploymentTriggerRequest] = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> DeploymentResponse:
     """Queues an automated Git -> Docker -> kind -> Kubernetes deployment for a service."""
     service = _get_service_with_access(db, service_id, current_user)
@@ -165,7 +200,7 @@ def trigger_service_deployment(
     except DeploymentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
-    return DeploymentResponse.model_validate(dep)
+    return _deployment_to_response(dep)
 
 
 @router.post(
@@ -177,7 +212,7 @@ def trigger_service_deployment(
 def trigger_project_deployment(
     project_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> list[DeploymentResponse]:
     """Queues sequential deployments for every service registered in the project."""
     project = get_project_with_access(db, project_id, current_user)
@@ -194,7 +229,7 @@ def trigger_project_deployment(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
 
-    return [DeploymentResponse.model_validate(dep) for dep in deployments]
+    return [_deployment_to_response(dep) for dep in deployments]
 
 
 @router.post(
@@ -207,7 +242,7 @@ def trigger_service_rollback(
     service_id: int,
     payload: Optional[RollbackRequest] = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> DeploymentResponse:
     """Queues a rollback to a prior verified successful image release."""
     service = _get_service_with_access(db, service_id, current_user)
@@ -228,7 +263,7 @@ def trigger_service_rollback(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
 
-    return DeploymentResponse.model_validate(dep)
+    return _deployment_to_response(dep)
 
 
 @router.post(
@@ -240,7 +275,7 @@ def scale_service(
     service_id: int,
     payload: ScaleRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> ServiceResponse:
     """Scales a deployed service within cluster safety limits and verifies pod readiness."""
     service = _get_service_with_access(db, service_id, current_user)
@@ -285,7 +320,7 @@ def scale_service(
 def restart_service(
     service_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> ServiceRestartResponse:
     """Triggers a rolling restart of KubeDeploy-owned Kubernetes pods for the service."""
     service = _get_service_with_access(db, service_id, current_user)
@@ -341,7 +376,7 @@ def list_service_deployments(
         .limit(limit)
         .all()
     )
-    return [DeploymentResponse.model_validate(dep) for dep in deps]
+    return [_deployment_to_response(dep) for dep in deps]
 
 
 @router.get(

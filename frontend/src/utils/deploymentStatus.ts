@@ -1,4 +1,12 @@
-import type { Deployment, DeploymentStatus, DeploymentTrigger, ServiceRuntime } from '../types'
+import type {
+  AutoDeployMode,
+  Deployment,
+  DeploymentStatus,
+  DeploymentTrigger,
+  Service,
+  ServiceRuntime,
+  WebhookConfig,
+} from '../types'
 
 export const DEPLOYMENT_PIPELINE_STAGES: readonly DeploymentStatus[] = [
   'QUEUED',
@@ -87,8 +95,287 @@ export function computeStageStepStates(
 
 export function getValidRollbackTargets(deployments: Deployment[]): Deployment[] {
   return deployments.filter(
-    (dep) => dep.status === 'SUCCESS' && Boolean(dep.image_tag && dep.image_tag.trim().length > 0)
+    (dep) =>
+      dep.status === 'SUCCESS' &&
+      Boolean(dep.image_tag && dep.image_tag.trim().length > 0) &&
+      dep.has_rollback_snapshot === true
   )
+}
+
+export type AutomationOperationalLabel =
+  | 'Manual Only'
+  | 'Automation Disabled'
+  | 'Waiting for first check'
+  | 'Up to Date'
+  | 'CI Pending'
+  | 'CI Failed'
+  | 'Deployment Queued'
+  | 'Deployment Running'
+  | 'Blocked Failed Commit'
+  | 'Rate Limited'
+  | 'Network Error'
+
+export interface AutomationProvenanceSummary {
+  label: AutomationOperationalLabel
+  badgeClass: string
+  detail: string
+  modeLabel: string
+  isRemoteCiVerified: boolean
+  isDeployedCiVerified: boolean
+  hasStaleCi: boolean
+}
+
+export function getAutoDeployModeLabel(mode?: AutoDeployMode | string | null): string {
+  if (mode === 'webhook') return 'GitHub Webhook'
+  if (mode === 'both') return 'Both (CI Polling + Webhook)'
+  return 'Automatic CI Polling (Tunnel-Free)'
+}
+
+export function deriveServiceAutomationState(
+  source: Pick<
+    WebhookConfig | Service,
+    | 'auto_deploy_enabled'
+    | 'auto_deploy_mode'
+    | 'last_ci_status'
+    | 'last_ci_commit_sha'
+    | 'last_ci_checked_at'
+    | 'latest_remote_commit_sha'
+    | 'last_poll_at'
+    | 'last_poll_status'
+    | 'last_poll_error'
+    | 'last_failed_commit_sha'
+  > & { deployed_commit_sha?: string | null },
+  activeDeployment?: Deployment | null
+): AutomationProvenanceSummary {
+  const mode = (source.auto_deploy_mode || 'ci_polling') as AutoDeployMode
+  const modeLabel = getAutoDeployModeLabel(mode)
+  const latestRemote = source.latest_remote_commit_sha || null
+  const lastCiSha = source.last_ci_commit_sha || null
+  const deployedSha = source.deployed_commit_sha || null
+  const failedSha = source.last_failed_commit_sha || null
+  const ciPassed = (source.last_ci_status || '').toUpperCase() === 'PASSED'
+
+  const isRemoteCiVerified = Boolean(
+    latestRemote && lastCiSha && latestRemote === lastCiSha && ciPassed
+  )
+  const isDeployedCiVerified = Boolean(
+    deployedSha && lastCiSha && deployedSha === lastCiSha && ciPassed
+  )
+  const hasStaleCi = Boolean(
+    lastCiSha &&
+      ((latestRemote && latestRemote !== lastCiSha) ||
+        (deployedSha && !latestRemote && deployedSha !== lastCiSha))
+  )
+
+  if (activeDeployment && isActiveDeploymentStatus(activeDeployment.status)) {
+    if (activeDeployment.status === 'QUEUED') {
+      return {
+        label: 'Deployment Queued',
+        badgeClass: 'badge badge-info',
+        detail: `Deployment #${activeDeployment.id} (${activeDeployment.trigger_type}) is queued for execution.`,
+        modeLabel,
+        isRemoteCiVerified,
+        isDeployedCiVerified,
+        hasStaleCi,
+      }
+    }
+    return {
+      label: 'Deployment Running',
+      badgeClass: 'badge badge-warning',
+      detail: `Deployment #${activeDeployment.id} is actively running stage ${activeDeployment.current_stage}.`,
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  if (!source.auto_deploy_enabled) {
+    if (source.last_poll_status === 'DISABLED') {
+      return {
+        label: 'Automation Disabled',
+        badgeClass: 'badge badge-info',
+        detail: 'Automatic deployment was disabled; manual Deploy and Rollback remain available.',
+        modeLabel,
+        isRemoteCiVerified,
+        isDeployedCiVerified,
+        hasStaleCi,
+      }
+    }
+    return {
+      label: 'Manual Only',
+      badgeClass: 'badge badge-info',
+      detail: 'Automation is off. Use Deploy to deploy manually or enable automation above.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  const pollStatus = (source.last_poll_status || '').toUpperCase()
+  if (pollStatus === 'RATE_LIMITED' || pollStatus === 'RATE_LIMITED_BACKOFF') {
+    return {
+      label: 'Rate Limited',
+      badgeClass: 'badge badge-warning',
+      detail: source.last_poll_error || 'GitHub REST API rate limit reached; polling is backing off safely.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (pollStatus === 'ERROR') {
+    return {
+      label: 'Network Error',
+      badgeClass: 'badge badge-danger',
+      detail: source.last_poll_error || 'Failed to reach GitHub API during last poll; existing workloads preserved.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (pollStatus === 'DISABLED' || pollStatus === 'CI_REQUIRED_FALSE') {
+    return {
+      label: 'Automation Disabled',
+      badgeClass: 'badge badge-warning',
+      detail: source.last_poll_error || 'Automation paused until mandatory CI gate and toggle are active.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (
+    pollStatus === 'SKIPPED_FAILED' ||
+    (failedSha && ((latestRemote && failedSha === latestRemote) || (lastCiSha && failedSha === lastCiSha)))
+  ) {
+    return {
+      label: 'Blocked Failed Commit',
+      badgeClass: 'badge badge-danger',
+      detail: `Commit ${failedSha?.slice(0, 8) || ''} failed a prior rollout and is blocked from automatic redeploy until a new passing commit or manual retry.`,
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (pollStatus === 'CI_FAILED' || (!hasStaleCi && (source.last_ci_status || '').toUpperCase() === 'FAILED')) {
+    return {
+      label: 'CI Failed',
+      badgeClass: 'badge badge-danger',
+      detail: 'Required GitHub Actions CI checks failed for the current remote commit; automatic deployment blocked.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (
+    pollStatus === 'PENDING_CI' ||
+    pollStatus === 'MISSING_CI' ||
+    pollStatus === 'CI_NOT_PASSED' ||
+    (!hasStaleCi && ['PENDING', 'NOT_FOUND'].includes((source.last_ci_status || '').toUpperCase()))
+  ) {
+    return {
+      label: 'CI Pending',
+      badgeClass: 'badge badge-warning',
+      detail:
+        pollStatus === 'MISSING_CI' || (source.last_ci_status || '').toUpperCase() === 'NOT_FOUND'
+          ? 'Waiting for GitHub Actions CI check runs to report for the latest branch commit.'
+          : 'GitHub Actions CI checks are still in progress for the latest branch commit.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (pollStatus === 'QUEUED' || pollStatus === 'SKIPPED_DUPLICATE') {
+    return {
+      label: 'Deployment Queued',
+      badgeClass: 'badge badge-info',
+      detail: 'CI polling queued a deployment for the latest verified commit.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+  if (pollStatus === 'BLOCKED_ACTIVE') {
+    return {
+      label: 'Deployment Running',
+      badgeClass: 'badge badge-warning',
+      detail: 'An active deployment is currently running; polling will evaluate the branch once it completes.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  if (mode !== 'webhook' && !source.last_poll_at) {
+    return {
+      label: 'Waiting for first check',
+      badgeClass: 'badge badge-info',
+      detail: 'Polling is enabled and awaiting its first scheduled GitHub Actions check.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  if (
+    latestRemote &&
+    deployedSha &&
+    latestRemote === deployedSha &&
+    (mode === 'webhook' || Boolean(source.last_poll_at))
+  ) {
+    return {
+      label: 'Up to Date',
+      badgeClass: 'badge badge-healthy',
+      detail: `Active healthy release matches current GitHub branch HEAD (${deployedSha.slice(0, 8)}).`,
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  if (pollStatus === 'SKIPPED_DEPLOYED' && deployedSha && (!latestRemote || latestRemote === deployedSha)) {
+    return {
+      label: 'Up to Date',
+      badgeClass: 'badge badge-healthy',
+      detail: `Active healthy release matches last verified poll (${deployedSha.slice(0, 8)}).`,
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  if (mode === 'webhook' && !source.last_ci_checked_at) {
+    return {
+      label: 'Waiting for first check',
+      badgeClass: 'badge badge-info',
+      detail: 'Webhook automation enabled; waiting for signed GitHub push event or manual CI sync.',
+      modeLabel,
+      isRemoteCiVerified,
+      isDeployedCiVerified,
+      hasStaleCi,
+    }
+  }
+
+  return {
+    label: 'Waiting for first check',
+    badgeClass: 'badge badge-info',
+    detail: 'Awaiting branch HEAD and commit verification alignment.',
+    modeLabel,
+    isRemoteCiVerified,
+    isDeployedCiVerified,
+    hasStaleCi,
+  }
 }
 
 export function formatTimestamp(iso?: string | null): string {
@@ -116,8 +403,8 @@ export function getCiStatusBadge(ciStatus?: string | null): { cls: string; label
 }
 
 export function getTriggerBadgeClass(trigger: DeploymentTrigger): string {
-  if (trigger === 'WEBHOOK') return 'badge badge-healthy'
-  if (trigger === 'ROLLBACK') return 'badge badge-warning'
+  if (trigger === 'WEBHOOK' || trigger === 'CI_POLL') return 'badge badge-healthy'
+  if (trigger === 'ROLLBACK' || trigger === 'AUTO_ROLLBACK') return 'badge badge-warning'
   return 'badge badge-info'
 }
 
@@ -169,4 +456,20 @@ export function getScrapeTargetBadge(up?: boolean | null): { cls: string; label:
   if (up === true) return { cls: 'badge badge-healthy', label: 'UP' }
   if (up === false) return { cls: 'badge badge-danger', label: 'DOWN' }
   return { cls: 'badge badge-info', label: 'NOT SCRAPED' }
+}
+
+/**
+ * Formats long container image references for single-line table readability while preserving
+ * the service image name and immutable commit/deployment tag (full reference kept in tooltips).
+ */
+export function formatCompactImageRef(image?: string | null): string {
+  if (!image) return '—'
+  const trimmed = image.trim()
+  if (!trimmed) return '—'
+  const slashIdx = trimmed.lastIndexOf('/')
+  if (slashIdx === -1 || trimmed.length <= 34) {
+    return trimmed
+  }
+  const tail = trimmed.slice(slashIdx + 1)
+  return tail.length > 0 ? tail : trimmed
 }

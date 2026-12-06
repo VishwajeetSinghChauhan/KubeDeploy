@@ -3,9 +3,11 @@ import { getDeploymentDetailApi, getDeploymentLogsApi } from '../api/deployments
 import { Deployment, DeploymentLogResponse } from '../types'
 import {
   computeStageStepStates,
+  FAILED_DEPLOYMENT_STATUSES,
   formatStageLabel,
   formatTimestamp,
   getDeploymentBadgeClass,
+  getTriggerBadgeClass,
   isTerminalDeploymentStatus,
   shouldContinuePollingDeployment,
 } from '../utils/deploymentStatus'
@@ -14,6 +16,8 @@ interface DeploymentMonitorPanelProps {
   token: string
   deploymentId: number
   initialDeployment?: Deployment | null
+  relatedRecoveries?: Deployment[]
+  onSelectDeployment?: (deploymentId: number) => void
   onTerminalState?: (deployment: Deployment) => void
   onClose?: () => void
 }
@@ -26,6 +30,8 @@ export const DeploymentMonitorPanel: FC<DeploymentMonitorPanelProps> = ({
   token,
   deploymentId,
   initialDeployment = null,
+  relatedRecoveries = [],
+  onSelectDeployment,
   onTerminalState,
   onClose,
 }) => {
@@ -133,7 +139,29 @@ export const DeploymentMonitorPanel: FC<DeploymentMonitorPanelProps> = ({
               </span>
             )}
             {deployment && (
-              <span className="badge badge-info">{deployment.trigger_type}</span>
+              <span className={getTriggerBadgeClass(deployment.trigger_type)}>{deployment.trigger_type}</span>
+            )}
+            {deployment?.rollback_of_deployment_id && (
+              <span
+                className={
+                  deployment.status === 'SUCCESS'
+                    ? 'badge badge-healthy'
+                    : FAILED_DEPLOYMENT_STATUSES.has(deployment.status)
+                      ? 'badge badge-danger'
+                      : 'badge badge-warning'
+                }
+              >
+                {deployment.status === 'SUCCESS'
+                  ? `Recovery Succeeded (#${deployment.rollback_of_deployment_id})`
+                  : FAILED_DEPLOYMENT_STATUSES.has(deployment.status)
+                    ? `Recovery Failed (#${deployment.rollback_of_deployment_id})`
+                    : `Recovering #${deployment.rollback_of_deployment_id}`}
+              </span>
+            )}
+            {deployment?.status === 'SUCCESS' && (
+              <span className={deployment.has_rollback_snapshot ? 'badge badge-healthy' : 'badge badge-info'}>
+                {deployment.has_rollback_snapshot ? 'Rollback Snapshot Verified' : 'Legacy (No Snapshot)'}
+              </span>
             )}
             {isPollingActive && (
               <span style={{ fontSize: '0.75rem', color: '#60a5fa' }}>
@@ -175,6 +203,16 @@ export const DeploymentMonitorPanel: FC<DeploymentMonitorPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Pipeline Progression Summary */}
+      {deployment && (
+        <div style={{ fontSize: '0.73rem', color: '#9ca3af', marginBottom: '0.6rem' }}>
+          Pipeline:{' '}
+          <code>
+            QUEUED → CLONING → BUILDING → LOADING_IMAGE → DEPLOYING → VERIFYING → {deployment.status}
+          </code>
+        </div>
+      )}
 
       {/* Stage Stepper */}
       <div
@@ -266,6 +304,103 @@ export const DeploymentMonitorPanel: FC<DeploymentMonitorPanelProps> = ({
               Finished: {formatTimestamp(deployment.finished_at)}
             </div>
           </div>
+        </div>
+      )}
+
+      {deployment?.rollback_of_deployment_id && (
+        <div
+          style={{
+            padding: '0.7rem 0.9rem',
+            backgroundColor:
+              deployment.status === 'SUCCESS'
+                ? 'rgba(16, 185, 129, 0.12)'
+                : FAILED_DEPLOYMENT_STATUSES.has(deployment.status)
+                  ? 'rgba(239, 68, 68, 0.14)'
+                  : 'rgba(245, 158, 11, 0.14)',
+            border:
+              deployment.status === 'SUCCESS'
+                ? '1px solid rgba(16, 185, 129, 0.35)'
+                : FAILED_DEPLOYMENT_STATUSES.has(deployment.status)
+                  ? '1px solid rgba(239, 68, 68, 0.35)'
+                  : '1px solid rgba(245, 158, 11, 0.35)',
+            borderRadius: '6px',
+            fontSize: '0.8rem',
+            color: '#e5e7eb',
+            marginBottom: '0.9rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '0.6rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div>
+            <strong>
+              {deployment.trigger_type === 'AUTO_ROLLBACK' ? 'Automatic Recovery Deployment' : 'Manual Rollback Deployment'}:
+            </strong>{' '}
+            Triggered for failed Deployment <strong>#{deployment.rollback_of_deployment_id}</strong> —{' '}
+            {deployment.status === 'SUCCESS'
+              ? 'Recovery succeeded and verified Kubernetes pod readiness.'
+              : FAILED_DEPLOYMENT_STATUSES.has(deployment.status)
+                ? `Recovery failed (${deployment.status}).`
+                : `Recovery in progress (${deployment.current_stage}).`}
+          </div>
+          {onSelectDeployment && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ fontSize: '0.72rem', padding: '0.25rem 0.6rem' }}
+              onClick={() => onSelectDeployment(deployment.rollback_of_deployment_id!)}
+            >
+              Inspect Failed #{deployment.rollback_of_deployment_id}
+            </button>
+          )}
+        </div>
+      )}
+
+      {relatedRecoveries.length > 0 && (
+        <div
+          style={{
+            padding: '0.7rem 0.9rem',
+            backgroundColor: 'rgba(59, 130, 246, 0.12)',
+            border: '1px solid rgba(59, 130, 246, 0.35)',
+            borderRadius: '6px',
+            fontSize: '0.78rem',
+            color: '#e5e7eb',
+            marginBottom: '0.9rem',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.4rem',
+          }}
+        >
+          <div style={{ fontWeight: 600, color: '#93c5fd' }}>
+            Linked Recovery Deployments ({relatedRecoveries.length})
+          </div>
+          {relatedRecoveries.map((rec) => (
+            <div
+              key={rec.id}
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}
+            >
+              <span>
+                Deployment <strong>#{rec.id}</strong> (<code>{rec.trigger_type}</code>) —{' '}
+                {rec.status === 'SUCCESS'
+                  ? 'Recovery Succeeded'
+                  : FAILED_DEPLOYMENT_STATUSES.has(rec.status)
+                    ? `Recovery Failed (${rec.status})`
+                    : `In Progress (${rec.status})`}
+              </span>
+              {onSelectDeployment && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ fontSize: '0.72rem', padding: '0.22rem 0.55rem' }}
+                  onClick={() => onSelectDeployment(rec.id)}
+                >
+                  Inspect Recovery #{rec.id}
+                </button>
+              )}
+            </div>
+          ))}
         </div>
       )}
 

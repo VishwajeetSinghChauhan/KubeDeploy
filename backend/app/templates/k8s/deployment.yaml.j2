@@ -4,16 +4,23 @@ metadata:
   name: {{ service_name }}
   namespace: {{ namespace }}
   labels:
-    app.kubernetes.io/managed-by: kubedeploy
-    app.kubernetes.io/name: {{ service_name | tojson }}
-    app.kubernetes.io/part-of: {{ project_name | tojson }}
-    kubedeploy.io/project-id: {{ project_id | string | tojson }}
-    kubedeploy.io/service-id: {{ service_id | string | tojson }}
+{% for k, v in labels.items() | sort %}
+    {{ k }}: {{ v | tojson }}
+{% endfor %}
   annotations:
+{% for k, v in annotations.items() | sort %}
+    {{ k }}: {{ v | tojson }}
+{% endfor %}
     kubedeploy.io/deployment-id: {{ deployment_id | string | tojson }}
 spec:
   replicas: {{ replicas }}
-  revisionHistoryLimit: 5
+  revisionHistoryLimit: {{ revision_history_limit }}
+  progressDeadlineSeconds: {{ progress_deadline_seconds }}
+  strategy:
+    type: {{ strategy_type | tojson }}
+    rollingUpdate:
+      maxSurge: {{ strategy_max_surge }}
+      maxUnavailable: {{ strategy_max_unavailable }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ service_name | tojson }}
@@ -21,33 +28,33 @@ spec:
   template:
     metadata:
       labels:
-        app.kubernetes.io/managed-by: kubedeploy
-        app.kubernetes.io/name: {{ service_name | tojson }}
-        app.kubernetes.io/part-of: {{ project_name | tojson }}
-        kubedeploy.io/project-id: {{ project_id | string | tojson }}
-        kubedeploy.io/service-id: {{ service_id | string | tojson }}
+{% for k, v in labels.items() | sort %}
+        {{ k }}: {{ v | tojson }}
+{% endfor %}
         kubedeploy.io/deployment-id: {{ deployment_id | string | tojson }}
     spec:
-      automountServiceAccountToken: false
+      automountServiceAccountToken: {{ "true" if pod_automount_service_account_token else "false" }}
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 100
-        runAsGroup: 101
-        fsGroup: 101
+        runAsNonRoot: {{ "true" if pod_run_as_non_root else "false" }}
+        runAsUser: {{ pod_run_as_user }}
+        runAsGroup: {{ pod_run_as_group }}
+        fsGroup: {{ pod_fs_group }}
         seccompProfile:
-          type: RuntimeDefault
+          type: {{ pod_seccomp_profile_type | tojson }}
       containers:
         - name: {{ service_name }}
           image: {{ image_tag | tojson }}
           imagePullPolicy: Never
           securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: true
-            runAsUser: 100
-            runAsGroup: 101
+            allowPrivilegeEscalation: {{ "true" if container_allow_privilege_escalation else "false" }}
+            runAsNonRoot: {{ "true" if container_run_as_non_root else "false" }}
+            runAsUser: {{ container_run_as_user }}
+            runAsGroup: {{ container_run_as_group }}
             capabilities:
               drop:
-                - ALL
+{% for cap in container_capabilities_drop %}
+                - {{ cap | tojson }}
+{% endfor %}
           ports:
             - containerPort: {{ internal_port }}
               protocol: TCP
@@ -74,17 +81,17 @@ spec:
               memory: {{ memory_limit | tojson }}
           readinessProbe:
             httpGet:
-              path: {{ health_path | tojson }}
-              port: {{ internal_port }}
-            initialDelaySeconds: 5
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 3
+              path: {{ readiness_path | tojson }}
+              port: {{ readiness_port }}
+            initialDelaySeconds: {{ readiness_initial_delay }}
+            periodSeconds: {{ readiness_period }}
+            timeoutSeconds: {{ readiness_timeout }}
+            failureThreshold: {{ readiness_failure_threshold }}
           livenessProbe:
             httpGet:
-              path: {{ health_path | tojson }}
-              port: {{ internal_port }}
-            initialDelaySeconds: 15
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
+              path: {{ liveness_path | tojson }}
+              port: {{ liveness_port }}
+            initialDelaySeconds: {{ liveness_initial_delay }}
+            periodSeconds: {{ liveness_period }}
+            timeoutSeconds: {{ liveness_timeout }}
+            failureThreshold: {{ liveness_failure_threshold }}

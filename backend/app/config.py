@@ -57,12 +57,74 @@ class Settings(BaseSettings):
     PROMETHEUS_URL: str = "http://127.0.0.1:9090"
     GRAFANA_URL: str = "http://127.0.0.1:3000"
     PROMETHEUS_TIMEOUT_SEC: float = 3.0
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    METRICS_AUTH_TOKEN: str | None = None
+
+    # Phase 7I-2 Hosted Security & Restricted Single-Tenant Trust Controls
+    ALLOW_PUBLIC_REGISTRATION: bool | None = None
+    ALLOWED_GIT_REPOSITORIES: str = ""
+    TRUSTED_DEPLOY_USERS: str = ""
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",
         extra="ignore"
     )
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT.strip().lower() == "production"
+
+    @property
+    def is_public_registration_enabled(self) -> bool:
+        if self.ALLOW_PUBLIC_REGISTRATION is not None:
+            return bool(self.ALLOW_PUBLIC_REGISTRATION)
+        return not self.is_production
+
+    @property
+    def trusted_deploy_usernames(self) -> set[str]:
+        return {
+            item.strip().lower()
+            for item in self.TRUSTED_DEPLOY_USERS.split(",")
+            if item.strip()
+        }
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    def validate_production_security(self) -> None:
+        """Fails closed when running in production with insecure default or missing secrets."""
+        if not self.is_production:
+            return
+        sec = (self.SECRET_KEY or "").strip()
+        if (
+            not sec
+            or len(sec) < 32
+            or sec == "dev-secret-key-change-in-production-32bytesmin"
+            or "replace_with_" in sec
+        ):
+            raise RuntimeError(
+                "Insecure SECRET_KEY rejected in production mode. Set a strong random key (>=32 chars)."
+            )
+        pg_pw = (self.POSTGRES_PASSWORD or "").strip()
+        if not pg_pw or pg_pw == "placeholder_pass" or "replace_with_" in pg_pw:
+            raise RuntimeError(
+                "Insecure POSTGRES_PASSWORD rejected in production mode."
+            )
+        from cryptography.fernet import Fernet
+
+        raw_fernet = (self.ENV_ENCRYPTION_KEY or "").strip()
+        if not raw_fernet or "replace_with_" in raw_fernet:
+            raise RuntimeError(
+                "ENV_ENCRYPTION_KEY must be configured in production mode."
+            )
+        try:
+            Fernet(raw_fernet.encode("ascii"))
+        except (ValueError, TypeError) as exc:
+            raise RuntimeError(
+                "ENV_ENCRYPTION_KEY is invalid in production mode."
+            ) from exc
 
     @property
     def SQLALCHEMY_DATABASE_URI(self) -> URL:

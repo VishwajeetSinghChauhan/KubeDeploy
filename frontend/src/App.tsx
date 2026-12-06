@@ -7,6 +7,7 @@ import { AuthModal } from './components/AuthModal'
 import { AuthProvider, useAuth } from './context/AuthContext'
 import { listProjectsApi } from './api/projects'
 import { getClusterHealthApi } from './api/deployments'
+import { getSystemInfoApi, type SystemInfoResponse } from './api/auth'
 import { DashboardView } from './pages/DashboardView'
 import { ProjectsView } from './pages/ProjectsView'
 import { ServicesView } from './pages/ServicesView'
@@ -19,12 +20,16 @@ interface HealthResponse {
   status: string
   service: string
   cluster: string
+  environment?: string
+  storage_path?: string
+  database_engine?: string
 }
 
 function MainDashboard() {
   const { token, isAuthenticated } = useAuth()
   const [currentTab, setCurrentTab] = useState<NavTab>('dashboard')
   const [backendHealthy, setBackendHealthy] = useState<boolean | null>(null)
+  const [backendInfo, setBackendInfo] = useState<SystemInfoResponse | null>(null)
   const [clusterHealth, setClusterHealth] = useState<ClusterHealth | null>(null)
   const [clusterName, setClusterName] = useState<string>('devops-platform')
   const [refreshKey, setRefreshKey] = useState<number>(0)
@@ -60,6 +65,7 @@ function MainDashboard() {
     if (!isAuthenticated || !token) {
       setProjectsForModal([])
       setClusterHealth(null)
+      setBackendInfo(null)
       return
     }
     let cancelled = false
@@ -69,6 +75,14 @@ function MainDashboard() {
       })
       .catch(() => {
         if (!cancelled) setProjectsForModal([])
+      })
+
+    getSystemInfoApi(token)
+      .then((info) => {
+        if (!cancelled) setBackendInfo(info)
+      })
+      .catch(() => {
+        if (!cancelled) setBackendInfo(null)
       })
 
     getClusterHealthApi(token)
@@ -189,7 +203,15 @@ function MainDashboard() {
             />
           )}
 
-          {currentTab === 'settings' && <SettingsView />}
+          {currentTab === 'settings' && (
+            <SettingsView
+              clusterHealth={clusterHealth}
+              clusterName={clusterName}
+              environment={backendInfo?.environment}
+              storagePath={backendInfo?.storage_path}
+              databaseEngine={backendInfo?.database_engine}
+            />
+          )}
         </main>
       </div>
 

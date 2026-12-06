@@ -91,6 +91,97 @@ DEFAULT_DB_TARGETS: tuple[DatabaseTarget, ...] = (
 )
 
 
+def discover_managed_k8s_db_targets(
+    *,
+    namespace_prefix: str = "proj-",
+    runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+) -> list[DatabaseTarget]:
+    """Discovers KubeDeploy-managed PostgreSQL Deployments across tenant namespaces."""
+    proc = runner(
+        [
+            "kubectl",
+            "get",
+            "deployments",
+            "--all-namespaces",
+            "-l",
+            "app.kubernetes.io/component=database,app.kubernetes.io/managed-by=kubedeploy",
+            "-o",
+            "json",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise BackupError(f"Failed to discover Kubernetes PostgreSQL databases: {err}")
+
+    try:
+        payload = json.loads(proc.stdout.decode("utf-8"))
+    except ValueError as exc:
+        raise BackupError(f"Invalid JSON returned while discovering Kubernetes databases: {exc}") from exc
+
+    discovered: list[DatabaseTarget] = []
+    for item in payload.get("items") or []:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") or {}
+        dep_name = str(meta.get("name") or "").strip()
+        ns = str(meta.get("namespace") or "").strip()
+        if not dep_name or not ns:
+            continue
+        if ns != K8S_DB_NAMESPACE and not ns.startswith(namespace_prefix):
+            continue
+        artifact_name = re.sub(r"[^a-z0-9_]+", "_", dep_name.lower()).strip("_")
+        if not artifact_name:
+            continue
+        discovered.append(
+            DatabaseTarget(
+                name=artifact_name,
+                source_kind="kubectl",
+                namespace=ns,
+                target=f"deploy/{dep_name}",
+            )
+        )
+
+    return sorted(discovered, key=lambda t: (t.namespace or "", t.target))
+
+
+def resolve_db_targets(
+    *,
+    discover_k8s: bool = True,
+    runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
+) -> tuple[DatabaseTarget, ...]:
+    """Combines baseline DB targets with dynamically discovered KubeDeploy PostgreSQL DBs."""
+    merged: list[DatabaseTarget] = list(DEFAULT_DB_TARGETS)
+    seen_targets = {(t.source_kind, t.namespace or "", t.target) for t in merged}
+    seen_names = {t.name for t in merged}
+
+    if discover_k8s:
+        for candidate in discover_managed_k8s_db_targets(runner=runner):
+            key = (candidate.source_kind, candidate.namespace or "", candidate.target)
+            if key in seen_targets:
+                continue
+            ns_slug = re.sub(r"[^a-z0-9_]+", "_", (candidate.namespace or "default").lower()).strip("_")
+            name = f"{ns_slug}__{candidate.name}"
+            if name in seen_names:
+                suffix = 2
+                while f"{name}_{suffix}" in seen_names:
+                    suffix += 1
+                name = f"{name}_{suffix}"
+            merged.append(
+                DatabaseTarget(
+                    name=name,
+                    source_kind=candidate.source_kind,
+                    namespace=candidate.namespace,
+                    target=candidate.target,
+                )
+            )
+            seen_targets.add(key)
+            seen_names.add(name)
+
+    return tuple(merged)
+
+
 def _is_within_directory(candidate: Path, parent: Path) -> bool:
     try:
         candidate.relative_to(parent)
@@ -804,7 +895,16 @@ def is_snapshot_complete(snapshot_dir: Path) -> bool:
         return False
     if manifest.get("status") != "SUCCESS" or manifest.get("sha256_verified") is not True:
         return False
-    return all((snapshot_dir / rel).is_file() for rel in REQUIRED_SNAPSHOT_RELPATHS)
+    if not all((snapshot_dir / rel).is_file() for rel in REQUIRED_SNAPSHOT_RELPATHS):
+        return False
+    for db_entry in manifest.get("databases") or []:
+        if not isinstance(db_entry, dict):
+            return False
+        for key in ("dump_file", "schema_file"):
+            rel = db_entry.get(key)
+            if not rel or not (snapshot_dir / "db" / str(rel)).is_file():
+                return False
+    return True
 
 
 def find_incomplete_snapshots(snapshots_base: Path) -> list[str]:
@@ -919,12 +1019,14 @@ def run_preflight(
             f"{k8s_pods.stderr.decode('utf-8', errors='replace').strip()}"
         )
 
+    discovered_targets = resolve_db_targets(discover_k8s=True, runner=runner)
     incomplete = find_incomplete_snapshots(resolved_root / "snapshots")
     return {
         "preflight": "OK",
         "backup_root": str(resolved_root),
         "disk": disk_info,
         "incomplete_snapshots": incomplete,
+        "discovered_db_targets": [t.name for t in discovered_targets],
         "docker_control_plane_db_up": True,
         "kubernetes_reachable": True,
     }
@@ -941,7 +1043,8 @@ def run_backup(
     harden_acl: bool = True,
     disk_usage_fn: Callable[[Path], Any] = shutil.disk_usage,
     is_pid_running_fn: Callable[[int], bool] = _is_pid_running,
-    db_targets: Sequence[DatabaseTarget] = DEFAULT_DB_TARGETS,
+    db_targets: Optional[Sequence[DatabaseTarget]] = None,
+    discover_runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
     dump_fn: Callable[[DatabaseTarget, Path], dict[str, Any]] = dump_and_validate_database,
     k8s_export_fn: Callable[[Path], dict[str, Any]] = export_kubernetes_resources,
     tf_backup_fn: Callable[..., dict[str, Any]] = backup_terraform_state,
@@ -991,7 +1094,12 @@ def run_backup(
             snapshot_dir.mkdir(parents=True, exist_ok=False)
 
             current_stage = "database_dump"
-            db_results = [dump_fn(target, db_dir) for target in db_targets]
+            resolved_db_targets = (
+                list(db_targets)
+                if db_targets is not None
+                else list(resolve_db_targets(discover_k8s=True, runner=discover_runner))
+            )
+            db_results = [dump_fn(target, db_dir) for target in resolved_db_targets]
 
             current_stage = "k8s_export"
             k8s_result = k8s_export_fn(k8s_dir)
@@ -1149,6 +1257,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             keep_weekly=args.keep_weekly,
             min_free_mb=args.min_free_mb,
             harden_acl=not args.skip_acl,
+            db_targets=resolve_db_targets(discover_k8s=True),
         )
     except BackupError as exc:
         print(f"BACKUP FAILED: {exc}", file=sys.stderr)

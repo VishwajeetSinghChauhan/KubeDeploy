@@ -1,10 +1,10 @@
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.services import _get_service_with_access
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_trusted_deploy_user
 from app.core.encryption import EncryptionConfigError
 from app.database import get_db
 from app.models.user import User
@@ -62,28 +62,48 @@ def get_service_webhook_config(
 ) -> WebhookConfigResponse:
     """Returns sanitized webhook/CI automation status (never returns encrypted or plaintext secret)."""
     service = _get_service_with_access(db, service_id, current_user)
-    return webhook_service.build_webhook_config_response(service)
+    return webhook_service.build_webhook_config_response(service, db=db)
 
 
 @router.patch(
     "/services/{service_id}/webhook",
     response_model=WebhookConfigResponse,
-    summary="Enable/Disable Auto-Deploy or CI Requirement",
+    summary="Update CI/CD Automation Mode, Polling, Rollback, and Auto-Deploy Configuration",
 )
 def update_service_webhook_config(
     service_id: int,
     payload: WebhookConfigUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> WebhookConfigResponse:
     service = _get_service_with_access(db, service_id, current_user)
+    next_auto = (
+        payload.auto_deploy_enabled
+        if payload.auto_deploy_enabled is not None
+        else service.auto_deploy_enabled
+    )
+    next_ci_req = (
+        payload.ci_required if payload.ci_required is not None else service.ci_required
+    )
+    if next_auto and not next_ci_req:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Mandatory GitHub CI verification cannot be disabled while automatic deployment is enabled.",
+        )
+
     if payload.auto_deploy_enabled is not None:
         service.auto_deploy_enabled = payload.auto_deploy_enabled
     if payload.ci_required is not None:
         service.ci_required = payload.ci_required
+    if payload.auto_deploy_mode is not None:
+        service.auto_deploy_mode = payload.auto_deploy_mode.value
+    if payload.poll_interval_sec is not None:
+        service.poll_interval_sec = payload.poll_interval_sec
+    if payload.auto_rollback_enabled is not None:
+        service.auto_rollback_enabled = payload.auto_rollback_enabled
     db.commit()
     db.refresh(service)
-    return webhook_service.build_webhook_config_response(service)
+    return webhook_service.build_webhook_config_response(service, db=db)
 
 
 @router.post(
@@ -94,7 +114,7 @@ def update_service_webhook_config(
 def generate_service_webhook_secret(
     service_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> WebhookSecretGenerateResponse:
     """Generates a strong per-service webhook secret, stores Fernet ciphertext, and returns plaintext once."""
     service = _get_service_with_access(db, service_id, current_user)
@@ -122,11 +142,11 @@ def generate_service_webhook_secret(
 def revoke_service_webhook_secret(
     service_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> WebhookConfigResponse:
     service = _get_service_with_access(db, service_id, current_user)
     updated = webhook_service.revoke_webhook_secret(db, service)
-    return webhook_service.build_webhook_config_response(updated)
+    return webhook_service.build_webhook_config_response(updated, db=db)
 
 
 @router.get(
@@ -161,7 +181,7 @@ def list_service_webhook_deliveries(
 def sync_service_ci(
     service_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_trusted_deploy_user),
 ) -> CISyncResponse:
     service = _get_service_with_access(db, service_id, current_user)
     return webhook_service.sync_service_ci_and_deploy(

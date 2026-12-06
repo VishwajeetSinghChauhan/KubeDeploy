@@ -1,6 +1,6 @@
 from app.models.user import User, UserRole
 from app.models.project import Project
-from app.models.service import Service
+from app.models.service import AutoDeployMode, DatabaseMode, Service
 from app.models.deployment import (
     ACTIVE_DEPLOYMENT_STATUSES,
     TERMINAL_DEPLOYMENT_STATUSES,

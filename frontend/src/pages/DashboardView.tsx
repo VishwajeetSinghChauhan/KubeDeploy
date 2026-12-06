@@ -1,6 +1,7 @@
 import { useEffect, useState, type FC } from 'react'
 import { StatCard } from '../components/StatCard'
 import { EmptyState } from '../components/EmptyState'
+import { CompactCodeCell } from '../components/CompactCodeCell'
 import { useAuth } from '../context/AuthContext'
 import { listProjectsApi } from '../api/projects'
 import { listServicesApi } from '../api/services'
@@ -8,12 +9,15 @@ import { listDeploymentsApi } from '../api/deployments'
 import { listServiceWebhookDeliveriesApi } from '../api/webhooks'
 import { ClusterHealth, Deployment, Service, WebhookDelivery } from '../types'
 import {
+  deriveServiceAutomationState,
   FAILED_DEPLOYMENT_STATUSES,
   formatTimestamp,
+  getAutoDeployModeLabel,
   getCiStatusBadge,
   getDeliveryOutcomeBadge,
   getDeploymentBadgeClass,
   getTriggerBadgeClass,
+  isActiveDeploymentStatus,
 } from '../utils/deploymentStatus'
 
 interface DashboardViewProps {
@@ -103,7 +107,9 @@ export const DashboardView: FC<DashboardViewProps> = ({
 
   const failedCount = deployments.filter((d) => FAILED_DEPLOYMENT_STATUSES.has(d.status)).length
   const successCount = deployments.filter((d) => d.status === 'SUCCESS').length
-  const webhookDeployCount = deployments.filter((d) => d.trigger_type === 'WEBHOOK').length
+  const automatedDeployCount = deployments.filter(
+    (d) => d.trigger_type === 'WEBHOOK' || d.trigger_type === 'CI_POLL'
+  ).length
   const ciFailureCount = services.filter((s) => s.last_ci_status === 'FAILED').length
   const webhookFailureCount = deliveries.filter((d) =>
     ['REJECTED', 'CI_FAILED', 'CI_ERROR'].includes(d.outcome)
@@ -121,7 +127,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
             System Overview
           </h1>
           <p style={{ fontSize: '0.8125rem', color: '#9ca3af', marginTop: '0.2rem' }}>
-            Live PostgreSQL deployment history, GitHub CI/CD webhook status, and Kubernetes connectivity.
+            Live PostgreSQL deployment history, GitHub CI polling &amp; webhook automation, automatic rollback, and Kubernetes connectivity.
           </p>
         </div>
 
@@ -185,18 +191,18 @@ export const DashboardView: FC<DashboardViewProps> = ({
           loading={loadingStats}
           caption={
             isAuthenticated
-              ? `${successCount} verified • ${webhookDeployCount} automated`
+              ? `${successCount} verified • ${automatedDeployCount} automated`
               : 'Sign in to inspect rollout records'
           }
           statusColor={deployments.length > 0 ? 'healthy' : 'normal'}
         />
         <StatCard
-          title="Deploy / CI Failures"
+          title="Historical Failures & Alerts"
           value={failedCount + ciFailureCount + webhookFailureCount}
           loading={loadingStats}
           caption={
             isAuthenticated
-              ? `${failedCount} rollout • ${ciFailureCount} CI • ${webhookFailureCount} webhook`
+              ? `${failedCount} historical rollout • ${ciFailureCount} active CI • ${webhookFailureCount} historical delivery`
               : 'Sign in to inspect failure audit'
           }
           statusColor={failedCount + ciFailureCount + webhookFailureCount > 0 ? 'warning' : 'normal'}
@@ -247,6 +253,13 @@ export const DashboardView: FC<DashboardViewProps> = ({
                 <tbody>
                   {services.map((svc) => {
                     const ciBadge = getCiStatusBadge(svc.last_ci_status)
+                    const activeDeployment =
+                      deployments.find(
+                        (dep) => dep.service_id === svc.id && isActiveDeploymentStatus(dep.status)
+                      ) || null
+                    const autoState = deriveServiceAutomationState(svc, activeDeployment)
+                    const requiresWebhook =
+                      svc.auto_deploy_mode === 'webhook' || svc.auto_deploy_mode === 'both'
                     return (
                       <tr key={svc.id}>
                         <td style={{ fontWeight: 600 }}>{svc.name}</td>
@@ -266,14 +279,21 @@ export const DashboardView: FC<DashboardViewProps> = ({
                           )}
                         </td>
                         <td>
-                          <span className={svc.auto_deploy_enabled ? 'badge badge-healthy' : 'badge badge-info'}>
-                            {svc.auto_deploy_enabled ? 'Auto-Deploy ON' : 'Manual Only'}
-                          </span>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem', alignItems: 'flex-start' }}>
+                            <span className={autoState.badgeClass}>{autoState.label}</span>
+                            <span style={{ fontSize: '0.68rem', color: '#9ca3af' }}>
+                              {getAutoDeployModeLabel(svc.auto_deploy_mode)}
+                            </span>
+                          </div>
                         </td>
                         <td>
-                          <span className={svc.webhook_configured ? 'badge badge-healthy' : 'badge badge-warning'}>
-                            {svc.webhook_configured ? 'Configured' : 'Not Configured'}
-                          </span>
+                          {!requiresWebhook ? (
+                            <span className="badge badge-info">Not Required (CI Polling)</span>
+                          ) : svc.webhook_configured ? (
+                            <span className="badge badge-healthy">Configured</span>
+                          ) : (
+                            <span className="badge badge-warning">Webhook Secret Required</span>
+                          )}
                         </td>
                       </tr>
                     )
@@ -290,7 +310,9 @@ export const DashboardView: FC<DashboardViewProps> = ({
         <div className="card-header">
           <div>
             <h2 className="card-title">Recent Deployments</h2>
-            <p className="card-subtitle">Latest manual, webhook-triggered, and rollback rollouts persisted in PostgreSQL</p>
+            <p className="card-subtitle">
+              Latest CI-polled, webhook-triggered, manual, and automatic/manual rollback rollouts persisted in PostgreSQL
+            </p>
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <button
@@ -364,8 +386,8 @@ export const DashboardView: FC<DashboardViewProps> = ({
                       </span>
                     </td>
                     <td><code>{dep.commit_sha ? dep.commit_sha.slice(0, 8) : '—'}</code></td>
-                    <td style={{ maxWidth: '220px', wordBreak: 'break-all' }}>
-                      <code>{dep.image_tag || '—'}</code>
+                    <td>
+                      <CompactCodeCell value={dep.image_tag} isImage={true} maxWidth="260px" copyLabel="image tag" />
                     </td>
                     <td>
                       <span className={getTriggerBadgeClass(dep.trigger_type)}>{dep.trigger_type}</span>
@@ -386,13 +408,15 @@ export const DashboardView: FC<DashboardViewProps> = ({
         )}
       </div>
 
-      {/* Recent Webhook & CI Sync Activity */}
+      {/* Historical Webhook & Manual CI Sync Activity */}
       {isAuthenticated && (
         <div className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Recent Webhook &amp; CI Sync Activity</h2>
-              <p className="card-subtitle">Audited GitHub delivery receipts, CI verification gates, and failure diagnostics</p>
+              <h2 className="card-title">Historical Webhook &amp; Manual CI Sync Activity</h2>
+              <p className="card-subtitle">
+                Point-in-time delivery receipts from GitHub webhooks and manual CI sync checks (historical outcomes such as DISABLED reflect event-time policy, not necessarily current Auto-Deploy).
+              </p>
             </div>
           </div>
 
@@ -400,7 +424,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
             <EmptyState
               icon="🔔"
               title="No webhook deliveries recorded yet"
-              description="Use Check CI & Sync on a registered service or send a signed GitHub webhook once tunnel connectivity is configured."
+              description="Background CI polling tracks branch HEAD automatically; manual CI sync checks or signed GitHub webhooks are also audited here."
             />
           ) : (
             <div className="table-container">
@@ -409,10 +433,10 @@ export const DashboardView: FC<DashboardViewProps> = ({
                   <tr>
                     <th>Service</th>
                     <th>Delivery ID</th>
-                    <th>Event</th>
+                    <th>Event (Historical)</th>
                     <th>Commit</th>
-                    <th>CI</th>
-                    <th>Outcome</th>
+                    <th>CI At Event</th>
+                    <th>Historical Outcome</th>
                     <th>Deployment</th>
                     <th>Received</th>
                   </tr>
@@ -423,12 +447,23 @@ export const DashboardView: FC<DashboardViewProps> = ({
                       <td style={{ fontWeight: 600 }}>
                         {del.service_id ? serviceNameById[del.service_id] || `Service #${del.service_id}` : '—'}
                       </td>
-                      <td><code>{del.delivery_id}</code></td>
+                      <td>
+                        <CompactCodeCell value={del.delivery_id} maxWidth="175px" copyLabel="delivery ID" />
+                      </td>
                       <td>{del.event_type}</td>
                       <td><code>{del.commit_sha ? del.commit_sha.slice(0, 8) : '—'}</code></td>
                       <td>{del.ci_status || '—'}</td>
                       <td>
-                        <span className={getDeliveryOutcomeBadge(del.outcome)}>{del.outcome}</span>
+                        <span
+                          className={getDeliveryOutcomeBadge(del.outcome)}
+                          title={
+                            del.outcome === 'DISABLED'
+                              ? 'Historical event outcome: Auto-Deploy was disabled when this delivery occurred.'
+                              : del.detail || undefined
+                          }
+                        >
+                          {del.outcome}
+                        </span>
                       </td>
                       <td>{del.deployment_id ? `#${del.deployment_id}` : '—'}</td>
                       <td style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
@@ -467,7 +502,7 @@ export const DashboardView: FC<DashboardViewProps> = ({
               )}
             </div>
             <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.5rem' }}>
-              Host: <code>http://127.0.0.1:8000</code> • PostgreSQL 16 (Docker)
+              Origin: <code>{typeof window !== 'undefined' ? window.location.origin : '/api/v1'}</code> • PostgreSQL 16
             </div>
           </div>
 

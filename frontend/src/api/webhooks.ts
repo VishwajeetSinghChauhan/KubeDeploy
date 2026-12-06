@@ -1,5 +1,6 @@
 import { requestJson } from './deployments'
 import {
+  AutoDeployMode,
   CISyncResponse,
   WebhookConfig,
   WebhookDelivery,
@@ -9,6 +10,9 @@ import {
 export interface UpdateWebhookConfigPayload {
   auto_deploy_enabled?: boolean
   ci_required?: boolean
+  auto_deploy_mode?: AutoDeployMode
+  poll_interval_sec?: number
+  auto_rollback_enabled?: boolean
 }
 
 export async function getServiceWebhookConfigApi(
