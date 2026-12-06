@@ -1,0 +1,11 @@
+[Unit]
+Description=KubeDeploy Daily Backup Snapshot
+After=docker.service kubedeploy-postgres.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=docker
+Environment="HOME=/home/ubuntu"
+Environment="KUBECONFIG=/home/ubuntu/.kube/config"
+ExecStart=/home/ubuntu/KubeDeploy/backend/venv/bin/python /home/ubuntu/KubeDeploy/scripts/backup_platform.py --backup-root /home/ubuntu/kubedeploy-backups

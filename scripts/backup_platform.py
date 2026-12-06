@@ -24,8 +24,17 @@ from typing import Any, Callable, Iterator, Optional, Sequence
 
 import yaml
 
+def get_default_backup_root() -> Path:
+    override = os.environ.get("KUBEDEPLOY_BACKUP_ROOT", "").strip()
+    if override:
+        return Path(override)
+    if os.name == "nt":
+        return Path(r"G:\KubeDeploy-Backups")
+    return Path.home() / "kubedeploy-backups"
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_BACKUP_ROOT = Path(r"G:\KubeDeploy-Backups")
+DEFAULT_BACKUP_ROOT = get_default_backup_root()
 SNAPSHOT_NAME_RE = re.compile(r"^\d{8}-\d{6}$")
 DEFAULT_MIN_FREE_MB = 512
 BACKUP_LOCK_FILENAME = ".backup.lock"
@@ -240,8 +249,14 @@ def apply_owner_only_acl(
     is_dir: bool,
     runner: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
 ) -> Optional[str]:
-    """Restricts Windows NTFS permissions to the current user only using icacls."""
+    """Restricts permissions to current owner (NTFS icacls on Windows, chmod 700/600 on POSIX)."""
     if os.name != "nt":
+        if target_path.exists():
+            os.chmod(target_path, 0o700 if is_dir else 0o600)
+            if is_dir:
+                for child in target_path.rglob("*"):
+                    if not child.is_symlink():
+                        os.chmod(child, 0o700 if child.is_dir() else 0o600)
         return None
 
     whoami_proc = runner(["whoami"], capture_output=True, check=False)
@@ -1207,7 +1222,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--backup-root",
         type=Path,
         default=DEFAULT_BACKUP_ROOT,
-        help="Absolute backup root strictly outside Git repo (default: G:\\KubeDeploy-Backups).",
+        help="Absolute backup root strictly outside Git repo (OS-aware default).",
     )
     parser.add_argument(
         "--keep-daily",

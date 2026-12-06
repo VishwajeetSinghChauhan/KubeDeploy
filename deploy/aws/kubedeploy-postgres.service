@@ -1,0 +1,16 @@
+[Unit]
+Description=KubeDeploy Control-Plane PostgreSQL (Docker Compose)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=ubuntu
+Group=docker
+WorkingDirectory=/home/ubuntu/KubeDeploy
+ExecStart=/usr/bin/docker compose -f /home/ubuntu/KubeDeploy/docker-compose.db.yml up -d --wait
+ExecStop=/usr/bin/docker compose -f /home/ubuntu/KubeDeploy/docker-compose.db.yml stop
+
+[Install]
+WantedBy=multi-user.target

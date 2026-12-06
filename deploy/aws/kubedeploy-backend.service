@@ -1,0 +1,21 @@
+[Unit]
+Description=KubeDeploy FastAPI Control-Plane API (Single Worker)
+After=docker.service kubedeploy-postgres.service network-online.target
+Requires=docker.service kubedeploy-postgres.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=docker
+WorkingDirectory=/home/ubuntu/KubeDeploy/backend
+Environment="PATH=/home/ubuntu/KubeDeploy/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="HOME=/home/ubuntu"
+Environment="KUBECONFIG=/home/ubuntu/.kube/config"
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 30); do /usr/bin/docker exec devops-platform-postgres pg_isready -q -h 127.0.0.1 -p 5432 && exit 0; sleep 2; done; exit 1'
+ExecStart=/home/ubuntu/KubeDeploy/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+TimeoutStartSec=90
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=KubeDeploy Loopback Port-Forward for Grafana (127.0.0.1:3000)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=docker
+Environment="HOME=/home/ubuntu"
+Environment="KUBECONFIG=/home/ubuntu/.kube/config"
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 45); do /usr/local/bin/kubectl --context kind-devops-platform -n monitoring get endpoints grafana -o jsonpath="{.subsets[0].addresses[0].ip}" 2>/dev/null | grep -q . && exit 0; sleep 2; done; exit 1'
+ExecStart=/usr/local/bin/kubectl --context kind-devops-platform -n monitoring port-forward --address 127.0.0.1 svc/grafana 3000:3000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

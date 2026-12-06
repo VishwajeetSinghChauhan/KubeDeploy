@@ -314,6 +314,19 @@ def test_windows_owner_only_acl_enforcement(tmp_path: Path):
         assert bp.apply_owner_only_acl(acl_target, is_dir=True) is None
 
 
+def test_default_backup_root_env_override_and_os_awareness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    custom_root = tmp_path / "custom-backups"
+    monkeypatch.setenv("KUBEDEPLOY_BACKUP_ROOT", str(custom_root))
+    assert bp.get_default_backup_root() == custom_root
+
+    monkeypatch.delenv("KUBEDEPLOY_BACKUP_ROOT", raising=False)
+    resolved = bp.get_default_backup_root()
+    if os.name == "nt":
+        assert str(resolved) == r"G:\KubeDeploy-Backups"
+    else:
+        assert resolved == Path.home() / "kubedeploy-backups"
+
+
 def test_cluster_rbac_targets_match_repo_manifests():
     import yaml
 
